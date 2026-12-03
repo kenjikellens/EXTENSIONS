@@ -229,9 +229,10 @@ export class HLSDownloaderEngine {
   }
 
   /**
-   * Parses an HLS Media Playlist into segment URLs, encryption keys, and init segments.
+   * Parses an HLS Media Playlist into segment URLs, encryption keys, init segment, and media sequence number.
+   * Extracts #EXT-X-MEDIA-SEQUENCE so AES-128 default IVs match the playlist's segment numbering.
    * @param {string} mediaUrl - Media M3U8 URL
-   * @returns {Promise<{segments: string[], keyInfo: Object|null, initSegmentUrl: string|null}>}
+   * @returns {Promise<{segments: string[], keyInfo: Object|null, initSegmentUrl: string|null, mediaSequence: number}>}
    */
   static async parseMediaPlaylist(mediaUrl) {
     const content = await this.fetchText(mediaUrl);
@@ -239,9 +240,17 @@ export class HLSDownloaderEngine {
     const segments = [];
     let keyInfo = null;
     let initSegmentUrl = null;
+    let mediaSequence = 0;
 
     for (let line of lines) {
       line = line.trim();
+
+      if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+        const seq = parseInt(line.split(':')[1], 10);
+        if (!Number.isNaN(seq)) {
+          mediaSequence = seq;
+        }
+      }
 
       // Detect AES-128 Encryption Key
       if (line.startsWith('#EXT-X-KEY:')) {
@@ -272,7 +281,7 @@ export class HLSDownloaderEngine {
       }
     }
 
-    return { segments, keyInfo, initSegmentUrl };
+    return { segments, keyInfo, initSegmentUrl, mediaSequence };
   }
 
   /**
@@ -313,7 +322,7 @@ export class HLSDownloaderEngine {
     }
 
     // 2. Parse media playlist
-    const { segments, keyInfo, initSegmentUrl } = await this.parseMediaPlaylist(targetPlaylistUrl);
+    const { segments, keyInfo, initSegmentUrl, mediaSequence } = await this.parseMediaPlaylist(targetPlaylistUrl);
     if (!segments.length) {
       throw new Error('Geen video-segmenten gevonden in deze stream playlist.');
     }
@@ -345,6 +354,7 @@ export class HLSDownloaderEngine {
     const queue = segments.map((url, idx) => ({ index: idx, url: url }));
     let activeWorkers = 0;
     let lastUiUpdate = 0;
+    let settled = false;
 
     const triggerUiUpdate = () => {
       const now = Date.now();
@@ -364,82 +374,94 @@ export class HLSDownloaderEngine {
     };
 
     const processNext = async () => {
+      if (settled || queue.length === 0) return;
       if (abortSignal && abortSignal.aborted) {
         throw new Error('Download geannuleerd door gebruiker.');
       }
 
-      if (queue.length === 0) return;
       const item = queue.shift();
       activeWorkers++;
 
-      const pacingDelay = controller.getPacingDelay();
-      if (pacingDelay > 0) {
-        await new Promise((r) => setTimeout(r, pacingDelay));
-      }
-
-      let rawChunk = null;
-      let duration = 0;
-      let attempts = 0;
-      const maxAttempts = 3;
-
-      while (attempts < maxAttempts) {
-        if (abortSignal && abortSignal.aborted) {
-          throw new Error('Download geannuleerd door gebruiker.');
+      try {
+        const pacingDelay = controller.getPacingDelay();
+        if (pacingDelay > 0) {
+          await new Promise((r) => setTimeout(r, pacingDelay));
         }
 
-        try {
-          const res = await this.fetchBuffer(item.url, abortSignal);
-          rawChunk = res.buffer;
-          duration = res.durationMs;
-          controller.onSegmentSuccess(duration, metrics.ewmaSpeed);
-          break;
-        } catch (err) {
-          attempts++;
-          controller.triggerBackoff();
-          if (attempts >= maxAttempts) {
-            throw new Error(`Kon segment ${item.index + 1} niet ophalen: ${err.message}`);
+        let rawChunk = null;
+        let duration = 0;
+        let attempts = 0;
+        const maxAttempts = 3;
+
+        while (attempts < maxAttempts) {
+          if (settled || (abortSignal && abortSignal.aborted)) {
+            throw new Error('Download geannuleerd door gebruiker.');
           }
-          await new Promise((r) => setTimeout(r, 400 * attempts));
+
+          try {
+            const res = await this.fetchBuffer(item.url, abortSignal);
+            rawChunk = res.buffer;
+            duration = res.durationMs;
+            controller.onSegmentSuccess(duration, metrics.ewmaSpeed);
+            break;
+          } catch (err) {
+            attempts++;
+            controller.triggerBackoff();
+            if (attempts >= maxAttempts) {
+              throw new Error(`Kon segment ${item.index + 1} niet ophalen: ${err.message}`);
+            }
+            await new Promise((r) => setTimeout(r, 400 * attempts));
+          }
         }
-      }
 
-      // Decrypt if AES encrypted
-      if (cryptoKey && rawChunk) {
-        let iv = keyInfo.iv;
-        if (!iv) {
-          iv = new Uint8Array(16);
-          new DataView(iv.buffer).setUint32(12, item.index + 1, false);
+        // Decrypt if AES encrypted
+        if (cryptoKey && rawChunk) {
+          let iv = keyInfo.iv;
+          if (!iv) {
+            iv = new Uint8Array(16);
+            new DataView(iv.buffer).setUint32(12, mediaSequence + item.index, false);
+          }
+          rawChunk = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: iv }, cryptoKey, rawChunk);
         }
-        rawChunk = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: iv }, cryptoKey, rawChunk);
+
+        downloadedChunks[item.index + (initSegmentUrl ? 1 : 0)] = rawChunk;
+        metrics.recordChunk(rawChunk.byteLength);
+        completed++;
+
+        triggerUiUpdate();
+      } finally {
+        activeWorkers--;
       }
-
-      downloadedChunks[item.index + (initSegmentUrl ? 1 : 0)] = rawChunk;
-      metrics.recordChunk(rawChunk.byteLength);
-      completed++;
-      activeWorkers--;
-
-      triggerUiUpdate();
     };
 
     // Main Adaptive Dispatch Loop
     await new Promise((resolve, reject) => {
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
       const runner = async () => {
         try {
-          while (queue.length > 0 || activeWorkers > 0) {
+          while (!settled && (queue.length > 0 || activeWorkers > 0)) {
             if (abortSignal && abortSignal.aborted) {
-              return reject(new Error('Download geannuleerd door gebruiker.'));
+              return fail(new Error('Download geannuleerd door gebruiker.'));
             }
 
             const targetConcurrency = controller.getConcurrency();
-            while (activeWorkers < targetConcurrency && queue.length > 0) {
-              processNext().catch((err) => reject(err));
+            while (!settled && activeWorkers < targetConcurrency && queue.length > 0) {
+              processNext().catch(fail);
             }
 
             await new Promise((r) => setTimeout(r, 20));
           }
-          resolve();
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
         } catch (err) {
-          reject(err);
+          fail(err);
         }
       };
 
@@ -450,7 +472,7 @@ export class HLSDownloaderEngine {
     progressCb({ status: 'Bestand samenvoegen en opslaan...', percent: 99, speed: '' });
     const isFmp4 = Boolean(initSegmentUrl);
     const mimeType = isFmp4 ? 'video/mp4' : 'video/mp2t';
-    const finalBlob = new Blob(downloadedChunks, { type: mimeType });
+    const finalBlob = new Blob(downloadedChunks.filter(Boolean), { type: mimeType });
 
     const cleanFilename = filename.endsWith('.ts') || filename.endsWith('.mp4')
       ? filename

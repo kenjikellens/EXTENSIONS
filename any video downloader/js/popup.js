@@ -18,6 +18,7 @@ class PopupOrchestrator {
     this.stopPolling = null;
     this.activeAbortController = null;
     this.autoPollTimer = null;
+    this._hideProgressTimer = null;
     this.currentLanguage = 'nl';
     this.currentVideoData = null;
 
@@ -180,7 +181,7 @@ class PopupOrchestrator {
       if (isYouTube) {
         await this.handleYouTubeTab(this.activeTab.url);
       } else {
-        this.handleStandardTab(this.activeTab.id);
+        await this.handleStandardTab(this.activeTab.id);
       }
     } else {
       await this.init();
@@ -255,7 +256,7 @@ class PopupOrchestrator {
       if (isYouTube) {
         await this.handleYouTubeTab(tab.url);
       } else {
-        this.handleStandardTab(tab.id);
+        await this.handleStandardTab(tab.id);
       }
     } catch {
       // Fallback to standard
@@ -309,7 +310,7 @@ class PopupOrchestrator {
       }
     } else {
       this.viewManager.hideFetching();
-      this.viewManager.renderVideoHeader({ title: this.activeTab.title || 'YouTube Video' }, false);
+      this.viewManager.renderVideoHeader({ title: this.activeTab?.title || 'YouTube Video' }, false);
       this.viewManager.renderSetupBanner(async () => {
         try {
           await HelperPackageBuilder.downloadHelperPackage();
@@ -323,28 +324,38 @@ class PopupOrchestrator {
   }
 
   /**
-   * Handles standard media tab sniffing (HLS .m3u8, MP4, DASH).
+   * Handles standard media tab sniffing (HLS .m3u8, MP4, DASH) and restores standard view containers.
+   * Queries the background service worker for detected streams and renders the list.
    * @param {number} tabId - Active tab ID
    */
-  handleStandardTab(tabId) {
+  async handleStandardTab(tabId) {
     this.elements.videoInfoSection.classList.add('video-info-card--hidden');
     this.elements.setupBanner.classList.add('setup-banner--hidden');
     this.elements.categoryContainer.classList.add('category-container--hidden');
+    this.elements.standardStreamContainer.classList.remove('stream-container--hidden');
 
-    chrome.runtime.sendMessage({ action: 'GET_TAB_STREAMS', tabId }, (res) => {
+    try {
+      const res = await chrome.runtime.sendMessage({ action: 'GET_TAB_STREAMS', tabId });
       if (res && res.success) {
         this.streams = res.streams || [];
         this.filteredStreams = [...this.streams];
         this.renderStandardStreams();
       }
-    });
-  }  /**
+    } catch {
+      this.streams = [];
+      this.filteredStreams = [];
+      this.renderStandardStreams();
+    }
+  }
+
+  /**
    * Renders detected media streams for standard web pages matching the unified YouTube-style design.
-   * Updates the streamList DOM container with styled stream cards.
+   * Updates the streamList DOM container and toggles the search filter bar visibility.
    */
   renderStandardStreams() {
     const list = this.elements.streamList;
     list.innerHTML = '';
+    this.elements.filterBarSection.classList.toggle('filter-bar--hidden', this.streams.length === 0);
 
     if (this.filteredStreams.length === 0) {
       this.elements.emptyState.classList.add('empty-state--visible');
@@ -429,9 +440,16 @@ class PopupOrchestrator {
   }
 
   /**
-   * Starts downloading via the local helper server.
+   * Starts downloading via the local helper server and tracks task progress.
+   * Cleans up any previous polling or hide timers before starting a new download.
    */
   async startHelperDownload(url, type, item, title) {
+    clearTimeout(this._hideProgressTimer);
+    if (this.stopPolling) {
+      this.stopPolling();
+      this.stopPolling = null;
+    }
+
     const params = {
       url: url,
       type: type,
@@ -472,9 +490,13 @@ class PopupOrchestrator {
    * @param {Object} stream - Stream object { url, type, title }
    */
   async startStandardDownload(stream) {
+    clearTimeout(this._hideProgressTimer);
     const rawTitle = (stream.title || 'video').replace(/[/\\?%*:|"<>]/g, '_').trim();
 
     if (stream.type === 'hls') {
+      if (this.activeAbortController) {
+        this.activeAbortController.abort();
+      }
       this.activeAbortController = new AbortController();
       this.showProgress('Voorbereiden...', 0, '');
 
@@ -486,22 +508,26 @@ class PopupOrchestrator {
           this.activeAbortController.signal
         );
         this.showToast('Download voltooid!');
-        setTimeout(() => this.hideProgress(), 2500);
+        this._hideProgressTimer = setTimeout(() => this.hideProgress(), 2500);
       } catch (err) {
         this.hideProgress();
         this.showToast(`Fout: ${err.message}`);
       }
     } else {
-      chrome.runtime.sendMessage(
-        { action: 'DOWNLOAD_DIRECT', url: stream.url, filename: `${rawTitle}.mp4` },
-        (res) => {
-          if (res && res.success) {
-            this.showToast('Download gestart via browser!');
-          } else {
-            window.open(stream.url, '_blank');
-          }
+      try {
+        const res = await chrome.runtime.sendMessage({
+          action: 'DOWNLOAD_DIRECT',
+          url: stream.url,
+          filename: `${rawTitle}.mp4`
+        });
+        if (res && res.success) {
+          this.showToast('Download gestart via browser!');
+        } else {
+          window.open(stream.url, '_blank');
         }
-      );
+      } catch {
+        window.open(stream.url, '_blank');
+      }
     }
   }
 
@@ -517,21 +543,25 @@ class PopupOrchestrator {
     if (isYouTube) {
       await this.handleYouTubeTab(url);
     } else {
-      this.startStandardDownload({ url: url, type: url.includes('.m3u8') ? 'hls' : 'direct', title: 'Video' });
+      await this.startStandardDownload({ url: url, type: url.includes('.m3u8') ? 'hls' : 'direct', title: 'Video' });
     }
   }
 
   /**
-   * Clears tab streams.
+   * Clears detected streams for the active tab via the background service worker.
+   * Resets local stream arrays and re-renders the empty state.
    */
-  handleClearStreams() {
+  async handleClearStreams() {
     if (!this.activeTab) return;
-    chrome.runtime.sendMessage({ action: 'CLEAR_TAB_STREAMS', tabId: this.activeTab.id }, () => {
-      this.streams = [];
-      this.filteredStreams = [];
-      this.renderStandardStreams();
-      this.showToast(t('list_cleared', this.currentLanguage));
-    });
+    try {
+      await chrome.runtime.sendMessage({ action: 'CLEAR_TAB_STREAMS', tabId: this.activeTab.id });
+    } catch {
+      // Ignore messaging error if background is restarting
+    }
+    this.streams = [];
+    this.filteredStreams = [];
+    this.renderStandardStreams();
+    this.showToast(t('list_cleared', this.currentLanguage));
   }
 
   /**

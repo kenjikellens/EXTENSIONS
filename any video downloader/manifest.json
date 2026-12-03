@@ -46,7 +46,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["js/injected.js", "svg/*", "icons/*", "helper/*"],
+      "resources": ["js/injected.js", "svg/*", "icons/*"],
       "matches": ["<all_urls>"]
     }
   ]

@@ -10,6 +10,57 @@ const tabStreamsMap = new Map();
 // Map of tabId -> active page title
 const tabTitlesMap = new Map();
 
+let stateLoadPromise = null;
+
+/**
+ * Hydrates in-memory tab stream and title maps from chrome.storage.session after service worker wakeup.
+ * Uses chrome.storage.session so state survives ephemeral MV3 service worker restarts.
+ * @returns {Promise<void>}
+ */
+async function ensureStateLoaded() {
+  if (!stateLoadPromise) {
+    stateLoadPromise = (async () => {
+      try {
+        const stored = await chrome.storage.session.get(['avd_tab_streams', 'avd_tab_titles']);
+        if (stored.avd_tab_streams) {
+          for (const [tabIdStr, entries] of Object.entries(stored.avd_tab_streams)) {
+            tabStreamsMap.set(Number(tabIdStr), new Map(entries));
+          }
+        }
+        if (stored.avd_tab_titles) {
+          for (const [tabIdStr, title] of Object.entries(stored.avd_tab_titles)) {
+            tabTitlesMap.set(Number(tabIdStr), title);
+          }
+        }
+      } catch {
+        // Ignore storage errors if session storage is unavailable
+      }
+    })();
+  }
+  return stateLoadPromise;
+}
+
+/**
+ * Persists tabStreamsMap and tabTitlesMap to chrome.storage.session.
+ * Keeps detected streams and page titles intact across service worker suspensions.
+ * @returns {Promise<void>}
+ */
+async function persistState() {
+  try {
+    const serializedStreams = {};
+    for (const [tabId, map] of tabStreamsMap.entries()) {
+      serializedStreams[tabId] = Array.from(map.entries());
+    }
+    const serializedTitles = Object.fromEntries(tabTitlesMap.entries());
+    await chrome.storage.session.set({
+      avd_tab_streams: serializedStreams,
+      avd_tab_titles: serializedTitles
+    });
+  } catch {
+    // Ignore storage quota or serialization errors
+  }
+}
+
 /**
  * Filter checks if a URL is analytics, ads, or irrelevant telemetry.
  * @param {string} url - Request URL to inspect
@@ -103,13 +154,15 @@ function detectStreamExtension(url, type) {
 
 /**
  * Registers a detected stream for a given tab ID and updates the toolbar badge.
- * Updates the in-memory tabStreamsMap and triggers an action badge re-render.
+ * Persists updated stream metadata to chrome.storage.session and refreshes the action badge.
  * @param {number} tabId - Browser tab ID
  * @param {Object} streamData - Stream metadata { url, type, title, resolution, fps, codec, format, source }
  */
-function registerStream(tabId, streamData) {
-  if (!tabId || tabId < 0 || !streamData.url) return;
+async function registerStream(tabId, streamData) {
+  if (!tabId || tabId < 0 || !streamData?.url) return;
   if (isIgnoredUrl(streamData.url)) return;
+
+  await ensureStateLoaded();
 
   const type = streamData.type || classifyStreamType(streamData.url, streamData.contentType);
   if (!type) return;
@@ -120,14 +173,17 @@ function registerStream(tabId, streamData) {
 
   const streams = tabStreamsMap.get(tabId);
   if (streams.has(streamData.url)) {
-    // Update existing stream with newer metadata if available (e.g. resolution or fps)
     const existing = streams.get(streamData.url);
+    let updated = false;
     if (streamData.resolution && (!existing.resolution || existing.resolution.includes('x'))) {
       existing.resolution = streamData.resolution;
+      updated = true;
     }
     if (streamData.fps && !existing.fps) {
       existing.fps = streamData.fps;
+      updated = true;
     }
+    if (updated) await persistState();
     return;
   }
 
@@ -149,26 +205,32 @@ function registerStream(tabId, streamData) {
   };
 
   streams.set(streamData.url, streamInfo);
-  updateTabBadge(tabId);
+  await persistState();
+  await updateTabBadge(tabId);
 }
 
 /**
  * Updates the extension action icon badge count and color for a specific tab.
+ * Safely ignores closed tabs when updating chrome.action badge state.
  * @param {number} tabId - Browser tab ID
  */
-function updateTabBadge(tabId) {
+async function updateTabBadge(tabId) {
   const streams = tabStreamsMap.get(tabId);
   const count = streams ? streams.size : 0;
 
-  chrome.action.setBadgeText({
-    tabId: tabId,
-    text: count > 0 ? String(count) : ''
-  });
+  try {
+    await chrome.action.setBadgeText({
+      tabId: tabId,
+      text: count > 0 ? String(count) : ''
+    });
 
-  chrome.action.setBadgeBackgroundColor({
-    tabId: tabId,
-    color: '#2563eb'
-  });
+    await chrome.action.setBadgeBackgroundColor({
+      tabId: tabId,
+      color: '#2563eb'
+    });
+  } catch {
+    // Tab may have been closed before badge update completed
+  }
 }
 
 /* ==========================================================================
@@ -236,22 +298,38 @@ chrome.webRequest.onHeadersReceived.addListener(
    TAB LIFECYCLE LISTENERS
    ========================================================================== */
 
-// Clean up memory when a tab is closed
-chrome.tabs.onRemoved.addListener((tabId) => {
+/**
+ * Removes stored streams and title metadata when a tab is closed.
+ * Persists the cleanup to chrome.storage.session.
+ */
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await ensureStateLoaded();
   tabStreamsMap.delete(tabId);
   tabTitlesMap.delete(tabId);
+  await persistState();
 });
 
-// Update title or reset streams when navigating to a new URL
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (tab && tab.title) {
+/**
+ * Updates tab title and resets detected streams when navigating to a new URL.
+ * Persists changes to chrome.storage.session and clears the action badge.
+ */
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  await ensureStateLoaded();
+  let changed = false;
+
+  if (tab && tab.title && tabTitlesMap.get(tabId) !== tab.title) {
     tabTitlesMap.set(tabId, tab.title);
+    changed = true;
   }
 
-  // If user navigates to a new webpage, clear old streams for that tab
   if (changeInfo.status === 'loading' && changeInfo.url) {
     tabStreamsMap.delete(tabId);
-    updateTabBadge(tabId);
+    await updateTabBadge(tabId);
+    changed = true;
+  }
+
+  if (changed) {
+    await persistState();
   }
 });
 
@@ -259,39 +337,55 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
    INTER-PROCESS COMMUNICATION (IPC)
    ========================================================================== */
 
+/**
+ * Handles extension IPC messages from popup and content scripts.
+ * Hydrates session state before reading/mutating tab streams and keeps the channel open only for async responses.
+ */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const tabId = message.tabId || (sender.tab ? sender.tab.id : null);
 
   switch (message.action) {
     case 'GET_TAB_STREAMS': {
-      const targetTabId = message.tabId;
-      const streams = tabStreamsMap.get(targetTabId);
-      const streamList = streams ? Array.from(streams.values()) : [];
-      const tabTitle = tabTitlesMap.get(targetTabId) || '';
-      sendResponse({ success: true, streams: streamList, title: tabTitle });
-      break;
+      (async () => {
+        await ensureStateLoaded();
+        const targetTabId = message.tabId;
+        const streams = tabStreamsMap.get(targetTabId);
+        const streamList = streams ? Array.from(streams.values()) : [];
+        const tabTitle = tabTitlesMap.get(targetTabId) || '';
+        sendResponse({ success: true, streams: streamList, title: tabTitle });
+      })();
+      return true;
     }
 
     case 'REGISTER_STREAM': {
-      if (tabId) {
+      if (!tabId) {
+        sendResponse({ success: false, error: 'No tabId found' });
+        return false;
+      }
+      (async () => {
+        await ensureStateLoaded();
         if (message.title && !tabTitlesMap.has(tabId)) {
           tabTitlesMap.set(tabId, message.title);
         }
-        registerStream(tabId, message.stream);
+        await registerStream(tabId, message.stream);
         sendResponse({ success: true });
-      } else {
-        sendResponse({ success: false, error: 'No tabId found' });
-      }
-      break;
+      })();
+      return true;
     }
 
     case 'CLEAR_TAB_STREAMS': {
-      if (message.tabId) {
-        tabStreamsMap.delete(message.tabId);
-        updateTabBadge(message.tabId);
-        sendResponse({ success: true });
+      if (!message.tabId) {
+        sendResponse({ success: false, error: 'No tabId provided' });
+        return false;
       }
-      break;
+      (async () => {
+        await ensureStateLoaded();
+        tabStreamsMap.delete(message.tabId);
+        await persistState();
+        await updateTabBadge(message.tabId);
+        sendResponse({ success: true });
+      })();
+      return true;
     }
 
     case 'DOWNLOAD_DIRECT': {
@@ -309,20 +403,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
         }
       );
-      return true; // Keep message channel open for async response
+      return true;
     }
 
     case 'ENSURE_HELPER': {
       ensureNativeHelper();
       sendResponse({ success: true });
-      break;
+      return false;
     }
 
     default:
       sendResponse({ success: false, error: 'Unknown action' });
+      return false;
   }
-
-  return true;
 });
 
 // Native Messaging Host Controller

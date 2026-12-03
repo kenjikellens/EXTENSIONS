@@ -66,7 +66,7 @@
    * @param {Object} streamData - Metadata { url, type, title, resolution, fps, source }
    */
   function sendStreamToBackground(streamData) {
-    if (!streamData || !streamData.url) return;
+    if (!streamData || !streamData.url || !chrome.runtime?.id) return;
 
     try {
       chrome.runtime.sendMessage({
@@ -82,7 +82,7 @@
         title: document.title || 'Video Stream'
       });
     } catch {
-      // Background worker might be waking up
+      // Background worker might be waking up or context invalidated
     }
   }
 
@@ -143,16 +143,39 @@
     scanDomVideoElements();
   }
 
+  let scanDebounceTimer = null;
+
+  /**
+   * Debounces DOM video scans triggered by MutationObserver to avoid main-thread stalls on dynamic pages.
+   * Schedules scanDomVideoElements once per 300ms burst of DOM mutations.
+   */
+  function scheduleDomScan() {
+    if (scanDebounceTimer) return;
+    scanDebounceTimer = setTimeout(() => {
+      scanDebounceTimer = null;
+      scanDomVideoElements();
+    }, 300);
+  }
+
   // Observe dynamically created <video> tags in SPA or lazy-loaded containers
   const observer = new MutationObserver(() => {
+    scheduleDomScan();
+  });
+
+  if (document.documentElement) {
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+  }
+
+  // Periodic fallback scan; stops automatically if extension context is invalidated
+  const scanIntervalId = setInterval(() => {
+    if (!chrome.runtime?.id) {
+      clearInterval(scanIntervalId);
+      observer.disconnect();
+      return;
+    }
     scanDomVideoElements();
-  });
-
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true
-  });
-
-  // Periodic fallback scan
-  setInterval(scanDomVideoElements, 3000);
+  }, 3000);
 })();

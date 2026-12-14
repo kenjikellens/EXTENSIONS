@@ -66,6 +66,7 @@
       this.failed = false;
       this.lastMT = -1;
       this.fd = 0;
+      this.badFdCount = 0;
       this.t0 = 0;
       this.lastA = -1;
       this.dirty = true;
@@ -95,6 +96,10 @@
       return this.fps * 1.2 < refreshHz;                     // 60 fps op 60 Hz: niets te winnen
     }
 
+    /**
+     * Handles each decoded video frame callback, tracks frame cadence, and pushes frames to SFEngine.
+     * Adapts cleanly to framerate changes without letting isolated dropped frames corrupt frame duration.
+     */
     onFrame(now, meta) {
       const v = this.v;
       v.requestVideoFrameCallback(this.onFrame);
@@ -104,9 +109,18 @@
       const md = meta.mediaTime - this.lastMT;
       const normal = this.lastMT >= 0 && md > 0 && md < 0.25;
       this.lastMT = meta.mediaTime;
+      let dropped = false;
       if (normal) {
         const fd = (md / rate) * 1000;
-        this.fd = this.fd ? this.fd * 0.85 + fd * 0.15 : fd;
+        dropped = this.fd > 0 && fd > this.fd * 1.6;
+        if (!this.fd || (fd > this.fd * 0.55 && fd < this.fd * 1.55)) {
+          this.fd = this.fd ? this.fd * 0.85 + fd * 0.15 : fd;
+          this.badFdCount = 0;
+        } else if (++this.badFdCount >= 4) {
+          this.fd = fd;
+          this.badFdCount = 0;
+          dropped = false;
+        }
       }
       this.fps = this.fd ? 1000 / this.fd : 0;
 
@@ -116,13 +130,17 @@
       if (!this.engaged) return;
 
       try {
-        this.feed(normal, now);
+        this.feed(normal, now, dropped);
       } catch (e) {
         this.fail(e);
       }
     }
 
-    feed(normal, now) {
+    /**
+     * Uploads the current video frame to SFEngine and locks display phase t0 to minimize cadence jitter.
+     * Keeps the ring buffer active on isolated dropped frames and only resets on seeks or resolution changes.
+     */
+    feed(normal, now, dropped) {
       const v = this.v;
       const e = this.engine;
       let ok = normal;
@@ -137,15 +155,16 @@
       const s = Math.min(1, eff.maxCanvas / this.vw);
       e.setCanvasSize(Math.round(this.vw * s), Math.round(this.vh * s));
 
-      e.push(v);
-      if (!ok) {
-        e.push(v);                       // vorig = huidig na seek / eerste frame
-        this.t0 = now - 2 * this.fd;     // alpha = 1: toon meteen het echte frame
+      const active = e.push(v, ok, !dropped);
+      if (!active) {
+        this.t0 = now - 2 * this.fd;     // toon meteen het gebufferde echte frame tijdens opstart/seek
+      } else if (this.t0 < now - 1.5 * this.fd) {
+        this.t0 = now;
       } else {
-        // fasevergrendeling: vlakt jitter in de frame-callbacks uit
+        // fasevergrendeling: vlakt jitter uit zonder grote fase-afwijking op te bouwen
         const pred = this.t0 + this.fd;
         const err = now - pred;
-        this.t0 = Math.abs(err) > this.fd * 0.75 ? now : pred + 0.2 * err;
+        this.t0 = Math.abs(err) > this.fd * 0.28 ? now : pred + 0.22 * err;
       }
       this.dirty = true;
     }

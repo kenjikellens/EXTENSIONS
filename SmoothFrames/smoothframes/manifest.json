@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SmoothFrames – video-interpolatie",
-  "version": "1.1.0",
+  "version": "2.0.4",
   "description": "Maakt video's vloeiender met realtime bewegingsinterpolatie (2x/3x/4x frames) op YouTube en andere sites. Geen AI, volledig lokaal.",
   "permissions": [
     "storage",
@@ -32,6 +32,10 @@
       ],
       "js": [
         "shared.js",
+        "ShaderRegistry.js",
+        "RenderTargetPool.js",
+        "MotionEstimator.js",
+        "FrameSynthesizer.js",
         "engine.js",
         "content.js"
       ],

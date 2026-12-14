@@ -17,11 +17,11 @@
     { group: 'g-general', top: true, key: 'showBadge', label: 'Melding op de video', type: 'check',
       hint: 'Toont enkele seconden "SmoothFrames 24 → 48 fps" linksboven de video.' },
 
-    { group: 'g-motion', key: 'maxMotion', label: 'Max. beweging per frame', type: 'range', min: 64, max: 512, step: 16, fmt: (v) => v + ' px',
+    { group: 'g-motion', key: 'maxMotion', label: 'Max. beweging per frame', type: 'range', min: 64, max: 768, step: 16, fmt: (v) => v + ' px',
       hint: 'Hoe ver iets tussen twee frames mag verplaatsen om nog gevonden te worden. Verhoog dit bij snelle camerabewegingen en sport.' },
-    { group: 'g-motion', key: 'midRange', label: 'Verfijning midden', type: 'range', min: 8, max: 48, step: 8, fmt: fmtPx,
-      hint: 'Zoekafstand van de middelste stap rond de grove schatting. Hoger = robuuster, maar trager.' },
-    { group: 'g-motion', key: 'fineRange', label: 'Verfijning fijn', type: 'range', min: 2, max: 12, step: 2, fmt: fmtPx,
+    { group: 'g-motion', key: 'midRange', label: 'Verfijning midden', type: 'range', min: 16, max: 128, step: 8, fmt: fmtPx,
+      hint: 'Zoekafstand van de middenstappen rond de grove schatting. Hoger = robuuster, maar trager.' },
+    { group: 'g-motion', key: 'fineRange', label: 'Verfijning fijn', type: 'range', min: 2, max: 32, step: 2, fmt: fmtPx,
       hint: 'Zoekafstand van de fijnste stap. Bepaalt hoe precies randen worden gevolgd.' },
     { group: 'g-motion', key: 'blockSize', label: 'Blokgrootte', type: 'select', num: true,
       options: [[8, '8 px (scherpste randen, zwaarst)'], [16, '16 px'], [32, '32 px (lichtst)']],
@@ -30,6 +30,8 @@
       hint: 'Schat de beweging vooruit én achteruit. Vermindert ghosting als iets voor/achter iets anders schuift. Kost extra GPU.' },
     { group: 'g-motion', key: 'temporal', label: 'Vorig frame meenemen', type: 'check',
       hint: 'Gebruikt de bewegingen van het vorige frame als startpunt. Maakt beweging stabieler.' },
+    { group: 'g-motion', key: 'lookahead', label: 'Extra frame-buffer (lookahead)', type: 'check',
+      hint: 'Buffert 1 extra frame vooruit (~30 ms extra vertraging) om snelle bewegingen te controleren en decoder-haperingen op te vangen.' },
     { group: 'g-motion', key: 'smooth', label: 'Gladheid', type: 'range', min: 0, max: 3, step: 0.1, fmt: fmtNum(1),
       hint: 'Voorkeur voor gelijkmatige beweging in naburige blokken. 0 = geen voorkeur (meer ruis), hoger = rustiger beeld.' },
 
@@ -122,8 +124,10 @@
   }
 
   $('reset').addEventListener('click', () => {
+    st.mode = 'auto';
     st.preset = 'balanced';
-    chrome.storage.sync.set({ preset: 'balanced' }, flashSaved);
+    st.adv = { ...SF.BASE };
+    chrome.storage.sync.set({ mode: 'auto', preset: 'balanced', adv: st.adv }, flashSaved);
     render();
   });
 

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>SmoothFrames – instellingen</title>
+<link rel="stylesheet" href="options.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>SmoothFrames <small id="ver"></small></h1>
+    <p>Alle wijzigingen gelden direct op open video's. Past je een schuif aan, dan wordt het profiel "Aangepast".</p>
+  </header>
+
+  <section>
+    <h2>Algemeen</h2>
+    <div id="g-general"></div>
+  </section>
+  <section>
+    <h2>Bewegingsschatting</h2>
+    <p class="sub">Hoe ver en hoe nauwkeurig de beweging wordt gezocht. Meer is mooier bij snelle beweging, maar zwaarder voor je GPU.</p>
+    <div id="g-motion"></div>
+  </section>
+  <section>
+    <h2>Fouten en terugval</h2>
+    <p class="sub">Wat er gebeurt als een stuk beeld niet goed te voorspellen is: dan toont hij liever het originele frame dan een fout.</p>
+    <div id="g-fallback"></div>
+  </section>
+  <section>
+    <h2>Prestaties</h2>
+    <div id="g-perf"></div>
+  </section>
+
+  <footer>
+    <button id="reset">Terug naar Gebalanceerd</button>
+    <span id="saved"></span>
+  </footer>
+</main>
+<script src="shared.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

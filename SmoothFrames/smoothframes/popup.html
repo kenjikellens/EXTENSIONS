@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>SmoothFrames <small id="ver"></small></h1>
+    <label class="switch"><input type="checkbox" id="enabled"><span></span></label>
+  </header>
+
+  <div class="row">
+    <label for="mode">Frames</label>
+    <select id="mode">
+      <option value="2">2x</option>
+      <option value="3">3x</option>
+      <option value="4">4x</option>
+      <option value="auto">Auto (schermfrequentie)</option>
+    </select>
+  </div>
+
+  <div class="row">
+    <label for="preset">Profiel</label>
+    <select id="preset">
+      <option value="fast">Snel</option>
+      <option value="balanced">Gebalanceerd</option>
+      <option value="max">Maximaal</option>
+      <option value="custom">Aangepast</option>
+    </select>
+  </div>
+
+  <label class="check"><input type="checkbox" id="badge"> Toon melding op de video</label>
+  <label class="check"><input type="checkbox" id="siteOff"> Uit op <b id="host">deze site</b></label>
+
+  <button id="adv">Geavanceerde instellingen…</button>
+  <p class="hint">Aan/uit: Alt+Shift+S (aanpasbaar op chrome://extensions/shortcuts)</p>
+  <script src="shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+const $ = (id) => document.getElementById(id);
+let host = '';
+$('ver').textContent = 'v' + chrome.runtime.getManifest().version;
+
+chrome.storage.sync.get(SF.DEFAULTS, async (s) => {
+  $('enabled').checked = s.enabled;
+  $('mode').value = s.mode;
+  $('preset').value = s.preset;
+  $('badge').checked = s.showBadge;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && tab.url && /^https?:/.test(tab.url)) {
+      host = new URL(tab.url).hostname;
+      $('host').textContent = host;
+      $('siteOff').checked = s.disabledHosts.includes(host);
+    } else {
+      $('siteOff').disabled = true;
+    }
+  } catch (e) {
+    $('siteOff').disabled = true;
+  }
+});
+
+$('enabled').onchange = (e) => chrome.storage.sync.set({ enabled: e.target.checked });
+$('mode').onchange = (e) => chrome.storage.sync.set({ mode: e.target.value });
+$('preset').onchange = (e) => chrome.storage.sync.set({ preset: e.target.value });
+$('badge').onchange = (e) => chrome.storage.sync.set({ showBadge: e.target.checked });
+$('adv').onclick = () => chrome.runtime.openOptionsPage();
+$('siteOff').onchange = (e) => {
+  if (!host) return;
+  chrome.storage.sync.get({ disabledHosts: [] }, ({ disabledHosts }) => {
+    const set = new Set(disabledHosts);
+    if (e.target.checked) set.add(host); else set.delete(host);
+    chrome.storage.sync.set({ disabledHosts: [...set] });
+  });
+};

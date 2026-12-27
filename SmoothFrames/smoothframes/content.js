@@ -202,7 +202,7 @@
       let a = (t - this.t0) / this.fd;
       a = a < 0 ? 0 : a > 1 ? 1 : a;
       const m = mult();
-      if (m && a < 1) a = Math.floor(a * m) / m;
+      if (m) a = Math.round(a * m) / m;
       if (!this.dirty && a === this.lastA) return;
       try {
         this.engine.draw(a);

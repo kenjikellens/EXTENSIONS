@@ -62,7 +62,7 @@
     _refineLevel(curTex, prevTex, parentTex, tempTex, rawTarget, regTarget, opts) {
       const r = this.pool.res;
       this._pass('meRefine', rawTarget, {
-        uCur: 0, uPrev: 1, uParent: 2, uTemp: 3, uLookahead: 4, uCut: 5,
+        uCur: 0, uPrev: 1, uParent: 2, uTemp: 3, uLookahead: 4, uCut: 5, uCutLook: 6,
         uSize: opts.size,
         uParentSize: opts.parentSize,
         uTempSize: opts.tempSize,
@@ -78,24 +78,26 @@
         uLookScale: 2,
         uLambda: opts.lambda,
         uCutThr: opts.cutThr ?? 0,
-      }, [curTex, prevTex, parentTex, tempTex, r.mv8Look.tex, r.cut.tex]);
-
-      this._pass('mvReg', regTarget, {
-        uCur: 0, uPrev: 1, uMV: 2,
-        uSize: opts.size,
-        uMVSize: [rawTarget.w, rawTarget.h],
-        uBlock: opts.block,
-        uStride: opts.stride,
-        uLambda: opts.regLambda,
-      }, [curTex, prevTex, rawTarget.tex]);
+      }, [curTex, prevTex, parentTex, tempTex, r.mv8Look.tex, r.cut.tex, r.cutLook.tex]);
 
       if (opts.extraReg) {
+        this._pass('mvReg', regTarget, {
+          uCur: 0, uPrev: 1, uMV: 2,
+          uSize: opts.size,
+          uMVSize: [rawTarget.w, rawTarget.h],
+          uBlock: opts.block,
+          uStride: opts.stride,
+          uStep: 4,
+          uLambda: opts.regLambda,
+        }, [curTex, prevTex, rawTarget.tex]);
+
         this._pass('mvReg', rawTarget, {
           uCur: 0, uPrev: 1, uMV: 2,
           uSize: opts.size,
           uMVSize: [rawTarget.w, rawTarget.h],
           uBlock: opts.block,
           uStride: opts.stride,
+          uStep: 2,
           uLambda: opts.regLambda,
         }, [curTex, prevTex, regTarget.tex]);
 
@@ -105,6 +107,17 @@
           uMVSize: [rawTarget.w, rawTarget.h],
           uBlock: opts.block,
           uStride: opts.stride,
+          uStep: 1,
+          uLambda: opts.regLambda,
+        }, [curTex, prevTex, rawTarget.tex]);
+      } else {
+        this._pass('mvReg', regTarget, {
+          uCur: 0, uPrev: 1, uMV: 2,
+          uSize: opts.size,
+          uMVSize: [rawTarget.w, rawTarget.h],
+          uBlock: opts.block,
+          uStride: opts.stride,
+          uStep: 1,
           uLambda: opts.regLambda,
         }, [curTex, prevTex, rawTarget.tex]);
       }
@@ -125,13 +138,20 @@
 
       this._refineLevel(r.l16[curIdx].tex, r.l16[lookIdx].tex, r.mv32.tex, r.mv32.tex, r.mv16, r.mv16R, {
         size: [r.w16, r.h16], parentSize: [r.m32w, r.m32h], tempSize: [1, 1],
-        block: 4, range: params.Rm16, stride: 1, parentPacked: 0, temporal: 0, lambda: lam, regLambda: regLam,
+        block: 4, range: params.Rm16, stride: 1, parentPacked: 0, temporal: 0,
+        lambda: lam, regLambda: regLam,
       });
 
       this._refineLevel(r.l8[curIdx].tex, r.l8[lookIdx].tex, r.mv16R.tex, r.mv16R.tex, r.mv8, r.mv8Look, {
         size: [r.w8, r.h8], parentSize: [r.m16w, r.m16h], tempSize: [1, 1],
-        block: 4, range: params.Rm8, stride: 1, parentPacked: 1, temporal: 0, lambda: lam, regLambda: regLam,
+        block: 4, range: params.Rm8, stride: 1, parentPacked: 1, temporal: 0,
+        lambda: lam, regLambda: regLam,
       });
+
+      this._pass('cut', r.cutLook, {
+        uCur: 0, uPrev: 1, uMV: 2, uCurRgb: 3, uPrevRgb: 4,
+        uSize: [r.w8, r.h8], uMVSize: [r.m8w, r.m8h], uBlock: 4,
+      }, [r.l8[curIdx].tex, r.l8[lookIdx].tex, r.mv8Look.tex, r.video[curIdx], r.video[lookIdx]]);
     }
 
     /**
@@ -154,19 +174,28 @@
 
         this._refineLevel(r.l16[c].tex, r.l16[q].tex, r.mv32.tex, r.mv32.tex, r.mv16, r.mv16R, {
           size: [r.w16, r.h16], parentSize: [r.m32w, r.m32h], tempSize: [1, 1],
-          block: 4, range: params.Rm16, stride: 1, parentPacked: 0, temporal: 0, lambda: lam, regLambda: regLam,
+          block: 4, range: params.Rm16, stride: 1, parentPacked: 0, temporal: 0,
+          lambda: lam, regLambda: regLam,
         });
 
         this._refineLevel(r.l8[c].tex, r.l8[q].tex, r.mv16R.tex, r.mv16R.tex, r.mv8, r.mv8R[d], {
           size: [r.w8, r.h8], parentSize: [r.m16w, r.m16h], tempSize: [1, 1],
-          block: 4, range: params.Rm8, stride: 1, parentPacked: 1, temporal: 0, lambda: lam, regLambda: regLam,
+          block: 4, range: params.Rm8, stride: 1, parentPacked: 1, temporal: 0,
+          lambda: lam, regLambda: regLam,
         });
+
+        if (d === 0) {
+          this._pass('cut', r.cut, {
+            uCur: 0, uPrev: 1, uMV: 2, uCurRgb: 3, uPrevRgb: 4,
+            uSize: [r.w8, r.h8], uMVSize: [r.m8w, r.m8h], uBlock: 4,
+          }, [r.l8[curIdx].tex, r.l8[prevIdx].tex, r.mv8R[0].tex, r.video[curIdx], r.video[prevIdx]]);
+        }
 
         this._refineLevel(r.l4[c].tex, r.l4[q].tex, r.mv8R[d].tex, r.mv8R[d].tex, r.mv4, r.mv4R, {
           size: [r.w4, r.h4], parentSize: [r.m8w, r.m8h], tempSize: [1, 1],
           block: 4, range: params.Rm4, stride: 1, parentPacked: 1, temporal: 0,
           useLookahead: d === 0 && hasLookahead ? 1 : 0, extraReg: true,
-          lambda: lam * 0.85, regLambda: regLam * 0.9,
+          lambda: lam * 0.85, regLambda: regLam * 0.9, cutThr: params.cutThr,
         });
 
         this._refineLevel(r.l2[c].tex, r.l2[q].tex, r.mv4R.tex, r.mvF[d][tempIdx].tex, r.mvFRaw, r.mvF[d][curIdx], {
@@ -190,16 +219,17 @@
         }, [lkCur, lkPrev, r.flowDense[d].tex]);
 
         this._pass('flowMedian', r.flowFinal[d], {
-          uColor: 0, uFlow: 1, uSize: [r.fw, r.fh], uStep: 1,
+          uColor: 0, uFlow: 1, uSize: [r.fw, r.fh], uStep: r.fullRes ? 2 : 1,
         }, [r.video[c], r.flowLK[d].tex]);
 
-        this._pass('flowSmooth', r.flowLK[d], {
-          uColor: 0, uFlow: 1, uSize: [r.fw, r.fh], uStep: 2,
-        }, [r.video[c], r.flowFinal[d].tex]);
-
-        this._pass('flowSmooth', r.flowFinal[d], {
-          uColor: 0, uFlow: 1, uSize: [r.fw, r.fh], uStep: 1,
-        }, [r.video[c], r.flowLK[d].tex]);
+        const steps = r.fullRes ? [6, 4, 2, 1] : [2, 1];
+        for (let i = 0; i < steps.length; i++) {
+          const src = i % 2 === 0 ? r.flowFinal[d].tex : r.flowLK[d].tex;
+          const dst = i % 2 === 0 ? r.flowLK[d] : r.flowFinal[d];
+          this._pass('flowSmooth', dst, {
+            uColor: 0, uFlow: 1, uSize: [r.fw, r.fh], uStep: steps[i],
+          }, [r.video[c], src]);
+        }
       }
 
       if (params.bidir) {
@@ -208,11 +238,6 @@
           uOccThr: r.fullRes ? 2.0 : 1.2, uOccSpan: r.fullRes ? 8.0 : 5.0,
         }, [r.flowFinal[0].tex, r.flowFinal[1].tex]);
       }
-
-      this._pass('cut', r.cut, {
-        uCur: 0, uPrev: 1, uMV: 2, uCurRgb: 3, uPrevRgb: 4,
-        uSize: [r.w8, r.h8], uMVSize: [r.m8w, r.m8h], uBlock: 4,
-      }, [r.l8[curIdx].tex, r.l8[prevIdx].tex, r.mv8R[0].tex, r.video[curIdx], r.video[prevIdx]]);
 
       this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
     }

@@ -122,13 +122,13 @@ function flowWidth(preset, adv = {}, width = 1920, height = 1080) {
 
 assert.equal(flowWidth('fast', {}, 1280, 720), 640);
 assert.equal(flowWidth('balanced', {}, 1280, 720), 1280);
-assert.equal(flowWidth('balanced'), 960);
+assert.equal(flowWidth('balanced'), 1920);
 assert.equal(flowWidth('max'), 1920);
 assert.equal(flowWidth('fast', {}, 3840, 2160), 1920);
 assert.equal(flowWidth('balanced', {}, 3840, 2160), 1920);
 assert.equal(flowWidth('max', {}, 3840, 2160), 3840);
 assert.equal(flowWidth('max', {}, 7680, 4320), 3840);
-assert.equal(flowWidth('custom', { blockSize: 16 }), 960);
+assert.equal(flowWidth('custom', { blockSize: 16 }), 1920);
 assert.equal(flowWidth('custom', { flowResolution: 'full' }), 1920);
 assert.equal(flowWidth('custom', { blockSize: 8, flowResolution: 'half' }), 960);
 

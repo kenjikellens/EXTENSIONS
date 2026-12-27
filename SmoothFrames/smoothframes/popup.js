@@ -11,7 +11,7 @@ chrome.storage.sync.get(SF.DEFAULTS, async (s) => {
   settings = s;
   $('enabled').checked = s.enabled;
   $('mode').value = s.mode;
-  preset.value = s.preset;
+  preset.value = Object.hasOwn(SF.PROFILE_LABELS, s.preset) ? s.preset : 'balanced';
   preset.disabled = false;
   $('badge').checked = s.showBadge;
   try {

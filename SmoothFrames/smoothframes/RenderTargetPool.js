@@ -81,7 +81,7 @@
       const mfw = Math.ceil(w2 / bf), mfh = Math.ceil(h2 / bf);
 
       const within4K = vw * vh <= 3840 * 2160;
-      const fullByDefault = vw <= 1280 || (bs === 8 && vw <= 2560);
+      const fullByDefault = vw <= 1920 || (bs === 8 && vw <= 2560);
       const fullRes = within4K && (flowResolution === 'full' ||
         (flowResolution === 'auto' && fullByDefault));
       const fw = fullRes ? vw : w2;
@@ -126,7 +126,13 @@
         flowLK: [T(fw, fh, flowFmt), T(fw, fh, flowFmt)],
         flowFinal: [T(fw, fh, flowFmt), T(fw, fh, flowFmt)],
         occMask: T(fw, fh, gl.RGBA8),
+        flowAlphaRaw: T(w2, h2, flowFmt, false, true),
+        flowAlphaA: T(w2, h2, flowFmt),
+        flowAlphaB: T(w2, h2, flowFmt),
+        errAlphaA: T(w2, h2, gl.RGBA8, true),
+        errAlphaB: T(w2, h2, gl.RGBA8, true),
         cut: T(1, 1, gl.RGBA8),
+        cutLook: T(1, 1, gl.RGBA8),
       };
       gl.bindTexture(gl.TEXTURE_2D, null);
       return this.res;

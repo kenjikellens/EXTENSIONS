@@ -102,9 +102,10 @@
   function render() {
     const eff = SF.effective(st);
     const custom = st.preset === 'custom';
+    const activePreset = Object.hasOwn(SF.PROFILE_LABELS, st.preset) ? st.preset : 'balanced';
     for (const key in els) {
       const { c, input, val } = els[key];
-      const v = c.top ? st[key] : eff[key];
+      const v = c.key === 'preset' ? activePreset : (c.top ? st[key] : eff[key]);
       if (c.type === 'check') input.checked = !!v;
       else input.value = v;
       if (val) val.textContent = c.fmt(v);

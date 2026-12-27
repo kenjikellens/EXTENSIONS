@@ -8,30 +8,30 @@
 
   // Alle waarden die je in de optiepagina kunt aanpassen.
   const BASE = {
-    maxMotion: 320,     // max. beweging per frame in px (grove stap)
-    midRange: 48,       // ± px verfijning in de middenstappen
-    fineRange: 12,      // ± px verfijning in de fijne stap
+    maxMotion: 512,     // max. beweging per frame in px (grove stap)
+    midRange: 80,       // ± px verfijning in de middenstappen
+    fineRange: 16,      // ± px verfijning in de fijne stap
     blockSize: 16,      // blokgrootte in px van het vectorgrid vóór dichte upsampling (8 | 16 | 32)
     bidir: true,        // vectoren in beide richtingen (nodig voor echte occlusie-detectie)
     temporal: true,     // vectoren van het vorige frame als kandidaat gebruiken
     lookahead: true,    // +1 frame vooruitkijken voor vloeiendere timing en betere trajectvalidatie
-    smooth: 1.5,        // voorkeur voor vloeiende, gelijke beweging (0 = geen)
-    fbLo: 0.05,         // vanaf deze matchfout begint de terugval op het originele frame
-    fbHi: 0.16,         // vanaf deze matchfout is het volledig het originele frame
-    fbBlend: 0.35,      // terugval: 0 = frame herhalen, 1 = beide frames mengen
-    cutThr: 0.10,       // scènewissel-drempel (0 = uit)
+    smooth: 3.0,        // voorkeur voor vloeiende, gelijke beweging (0 = geen)
+    fbLo: 0.022,        // vanaf deze matchfout begint de terugval op het originele frame
+    fbHi: 0.065,        // vanaf deze matchfout is het volledig het originele frame
+    fbBlend: 0.15,      // terugval: 0 = frame herhalen, 1 = beide frames mengen
+    cutThr: 0.07,       // scènewissel-drempel (0 = uit)
     flowResolution: 'auto',
     maxCanvas: 2560,    // max. breedte van het getekende beeld in px
   };
 
   const PRESETS = {
     fast: {
-      ...BASE, maxMotion: 192, midRange: 24, fineRange: 6, blockSize: 32,
+      ...BASE, maxMotion: 256, midRange: 48, fineRange: 8, blockSize: 32, smooth: 2.5,
       bidir: false, temporal: false, lookahead: false, flowResolution: 'half', maxCanvas: 1920,
     },
     balanced: { ...BASE },
     max: {
-      ...BASE, maxMotion: 768, midRange: 128, fineRange: 32, blockSize: 8,
+      ...BASE, maxMotion: 768, midRange: 128, fineRange: 32, blockSize: 8, smooth: 2.6,
       flowResolution: 'full', maxCanvas: 3840,
     },
   };

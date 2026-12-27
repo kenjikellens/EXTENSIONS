@@ -10,14 +10,29 @@ p { color: #a8a8b4; margin: 4px 0 10px; }
 .item label { font-weight: 600; }
 .item .ctl { display: flex; align-items: center; gap: 12px; }
 .item .hint { grid-column: 1 / -1; color: #8d8d99; font-size: 12px; margin-top: -2px; }
-input[type=range] { flex: 1; accent-color: #3b82f6; }
+/* Range sliders - Flexible width slider with accent color and hover cue */
+input[type=range] { flex: 1; accent-color: #3b82f6; cursor: pointer; transition: filter .15s; }
+/* Range sliders hover - Slight brightness lift when interactive */
+input[type=range]:hover:not(:disabled) { filter: brightness(1.1); }
 .val { min-width: 74px; text-align: right; font-variant-numeric: tabular-nums; color: #cfd6ff; }
-select { background: #25252c; color: #eee; border: 1px solid #3a3a44; border-radius: 6px; padding: 6px 10px; font: inherit; }
-input[type=checkbox] { width: 18px; height: 18px; accent-color: #3b82f6; }
+/* Dropdowns - Dark bordered select with subtle hover transition */
+select { background: #25252c; color: #eee; border: 1px solid #3a3a44; border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; transition: background-color .15s, border-color .15s; }
+/* Dropdowns hover - Lifts background and border when enabled */
+select:hover:not(:disabled) { background: #2e2e37; border-color: #525260; }
+/* Checkbox inputs - Consistent accent tint with pointer readiness */
+input[type=checkbox] { width: 18px; height: 18px; accent-color: #3b82f6; cursor: pointer; transition: filter .15s; }
+/* Checkbox hover - Gentle highlight when interactive */
+input[type=checkbox]:hover:not(:disabled) { filter: brightness(1.1); }
 footer { margin-top: 28px; display: flex; align-items: center; gap: 14px; }
-button { background: #2c2c36; color: #eee; border: 1px solid #44444f; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; }
-button:hover { background: #363642; }
-button:disabled, input:disabled, select:disabled { opacity: .65; }
-button:disabled { cursor: default; }
+/* Action buttons - Neutral dark surface with smooth hover/active states */
+button { background: #2c2c36; color: #eee; border: 1px solid #44444f; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; transition: background-color .15s, border-color .15s; }
+/* Action buttons hover - Only lifts enabled buttons */
+button:hover:not(:disabled) { background: #383846; border-color: #5a5a68; }
+/* Action buttons active - Subtle press darken on click */
+button:active:not(:disabled) { background: #25252e; }
+/* Disabled controls - Muted appearance with default cursor */
+button:disabled, input:disabled, select:disabled { opacity: .65; cursor: default; }
+/* Interactive controls focus - Crisp keyboard focus outline */
+select:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
 #saved { color: #6ee7a0; font-size: 12px; opacity: 0; transition: opacity .3s; }
 #saved.on { opacity: 1; }

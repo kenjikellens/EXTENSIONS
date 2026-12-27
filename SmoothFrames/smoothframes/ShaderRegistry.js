@@ -49,45 +49,59 @@ float lumaAt(ivec2 q) {
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy) * uK;
   if (uFromRgb == 1) {
-    float s = 0.0;
+    vec3 rgb = vec3(0.0);
     for (int y = 0; y < uK; y++) {
       for (int x = 0; x < uK; x++) {
-        s += lumaAt(p + ivec2(x, y));
+        rgb += texelFetch(uSrc, clamp(p + ivec2(x, y), ivec2(0), uSrcSize - 1), 0).rgb;
       }
     }
-    s /= float(uK * uK);
+    rgb /= float(uK * uK);
+    float s = dot(rgb, vec3(0.299, 0.587, 0.114));
+    float cr = clamp(0.5 + 0.5 * (rgb.r - s), 0.0, 1.0);
+    float cb = clamp(0.5 + 0.5 * (rgb.b - s), 0.0, 1.0);
     float gx = 0.5 * (lumaAt(p + ivec2(uK, 0)) - lumaAt(p - ivec2(1, 0)));
     float gy = 0.5 * (lumaAt(p + ivec2(0, uK)) - lumaAt(p - ivec2(0, 1)));
-    outColor = vec4(s, clamp(0.5 + gx, 0.0, 1.0), clamp(0.5 + gy, 0.0, 1.0), 1.0);
+    float gMag = clamp(abs(gx) + abs(gy), 0.0, 1.0);
+    outColor = vec4(s, cr, cb, gMag);
   } else {
-    vec3 sum = vec3(0.0);
+    vec4 sum = vec4(0.0);
     for (int y = 0; y < uK; y++) {
       for (int x = 0; x < uK; x++) {
-        sum += texelFetch(uSrc, clamp(p + ivec2(x, y), ivec2(0), uSrcSize - 1), 0).rgb;
+        sum += texelFetch(uSrc, clamp(p + ivec2(x, y), ivec2(0), uSrcSize - 1), 0);
       }
     }
-    outColor = vec4(sum / float(uK * uK), 1.0);
+    outColor = sum / float(uK * uK);
   }
 }`;
 
   const SAD_LG = `
 float sadAt(ivec2 o0, ivec2 v) {
-  float s = 0.0;
+  float sumD = 0.0;
+  float sumSq = 0.0;
+  float sumC = 0.0;
+  float sumG = 0.0;
+  float oobS = 0.0;
   float cnt = 0.0;
   for (int y = 0; y < uBlock; y += uStride) {
     for (int x = 0; x < uBlock; x += uStride) {
       ivec2 p = o0 + ivec2(x, y);
       ivec2 q = p + v;
       bool oob = q.x < 0 || q.y < 0 || q.x >= uSize.x || q.y >= uSize.y;
-      vec3 c = texelFetch(uCur, clamp(p, ivec2(0), uSize - 1), 0).rgb;
-      vec3 pr = texelFetch(uPrev, clamp(q, ivec2(0), uSize - 1), 0).rgb;
-      float dl = abs(c.r - pr.r);
-      float dg = abs(c.g - pr.g) + abs(c.b - pr.b);
-      s += dl + 0.6 * dg + (oob ? 0.14 : 0.0);
+      vec4 c = texelFetch(uCur, clamp(p, ivec2(0), uSize - 1), 0);
+      vec4 pr = texelFetch(uPrev, clamp(q, ivec2(0), uSize - 1), 0);
+      float d = c.r - pr.r;
+      sumD += d;
+      sumSq += d * d;
+      sumC += abs(c.g - pr.g) + abs(c.b - pr.b);
+      sumG += abs(c.a - pr.a);
+      if (oob) oobS += 0.14;
       cnt += 1.0;
     }
   }
-  return s / max(cnt, 1.0);
+  float inv = 1.0 / max(cnt, 1.0);
+  float md = sumD * inv;
+  float zm = sqrt(max(0.0, sumSq * inv - md * md));
+  return zm + 0.35 * abs(md) + 1.4 * (sumC * inv) + 0.5 * (sumG * inv) + oobS * inv;
 }
 `;
 
@@ -110,7 +124,8 @@ uniform float uLambda;
 void main() {
   ivec2 o0 = ivec2(gl_FragCoord.xy) * uBlock;
   ivec2 bv = ivec2(0);
-  float best = sadAt(o0, bv);
+  float zeroCost = sadAt(o0, bv);
+  float best = zeroCost < 0.020 ? zeroCost - 0.014 : zeroCost;
   int step = uRange > 8 ? 2 : 1;
   for (int dy = -uRange; dy <= uRange; dy += step) {
     for (int dx = -uRange; dx <= uRange; dx += step) {
@@ -138,6 +153,7 @@ uniform sampler2D uParent;
 uniform sampler2D uTemp;
 uniform sampler2D uLookahead;
 uniform sampler2D uCut;
+uniform sampler2D uCutLook;
 uniform ivec2 uSize;
 uniform ivec2 uParentSize;
 uniform ivec2 uTempSize;
@@ -195,10 +211,13 @@ void main() {
   }
 
   if (uUseLookahead == 1) {
-    ivec2 lc = clamp(ivec2(floor(ctr / uParentCell)), ivec2(0), uLookSize - 1);
-    vec2 lv = -decodeFlow(texelFetch(uLookahead, lc, 0)) * uLookScale;
-    if (abs(lv.x) < 4000.0 && abs(lv.y) < 4000.0) {
-      consider(o0, ivec2(floor(lv + 0.5)), near, uLambda * 0.75, best, bc);
+    vec3 lookCut = texelFetch(uCutLook, ivec2(0), 0).rgb;
+    if (!sceneCut(lookCut, uCutThr)) {
+      ivec2 lc = clamp(ivec2(floor(ctr / uParentCell)), ivec2(0), uLookSize - 1);
+      vec2 lv = -decodeFlow(texelFetch(uLookahead, lc, 0)) * uLookScale;
+      if (abs(lv.x) < 4000.0 && abs(lv.y) < 4000.0) {
+        consider(o0, ivec2(floor(lv + 0.5)), near, uLambda * 0.75, best, bc);
+      }
     }
   }
 
@@ -231,18 +250,23 @@ uniform ivec2 uSize;
 uniform ivec2 uMVSize;
 uniform int uBlock;
 uniform int uStride;
+uniform int uStep;
 uniform float uLambda;
 ` + SAD_LG + `
-float med9(float a[9]) {
-  for (int i = 0; i < 5; i++) {
-    for (int j = i + 1; j < 9; j++) {
-      if (a[j] < a[i]) { float t = a[i]; a[i] = a[j]; a[j] = t; }
-    }
-  }
-  return a[4];
-}
 ivec2 readMV(ivec2 c) {
   return ivec2(floor(decodeFlow(texelFetch(uMV, clamp(c, ivec2(0), uMVSize - 1), 0)) + 0.5));
+}
+vec3 blockYcc(ivec2 c) {
+  ivec2 bo = clamp(c, ivec2(0), uMVSize - 1) * uBlock;
+  vec3 s = vec3(0.0);
+  float n = 0.0;
+  for (int y = 0; y < uBlock; y += uStride) {
+    for (int x = 0; x < uBlock; x += uStride) {
+      s += texelFetch(uCur, clamp(bo + ivec2(x, y), ivec2(0), uSize - 1), 0).rgb;
+      n += 1.0;
+    }
+  }
+  return s / max(n, 1.0);
 }
 void considerReg(ivec2 o0, ivec2 v, ivec2 vMed, float lam, inout float best, inout ivec2 bc) {
   float c = sadAt(o0, v) + lam * float(abs(v.x - vMed.x) + abs(v.y - vMed.y));
@@ -251,33 +275,43 @@ void considerReg(ivec2 o0, ivec2 v, ivec2 vMed, float lam, inout float best, ino
 void main() {
   ivec2 b = ivec2(gl_FragCoord.xy);
   ivec2 o0 = b * uBlock;
-  float xs[9];
-  float ys[9];
-  ivec2 n0 = readMV(b + ivec2(-1, -1));
-  ivec2 n1 = readMV(b + ivec2( 0, -1));
-  ivec2 n2 = readMV(b + ivec2( 1, -1));
-  ivec2 n3 = readMV(b + ivec2(-1,  0));
-  ivec2 n4 = readMV(b);
-  ivec2 n5 = readMV(b + ivec2( 1,  0));
-  ivec2 n6 = readMV(b + ivec2(-1,  1));
-  ivec2 n7 = readMV(b + ivec2( 0,  1));
-  ivec2 n8 = readMV(b + ivec2( 1,  1));
-  xs[0] = float(n0.x); xs[1] = float(n1.x); xs[2] = float(n2.x);
-  xs[3] = float(n3.x); xs[4] = float(n4.x); xs[5] = float(n5.x);
-  xs[6] = float(n6.x); xs[7] = float(n7.x); xs[8] = float(n8.x);
-  ys[0] = float(n0.y); ys[1] = float(n1.y); ys[2] = float(n2.y);
-  ys[3] = float(n3.y); ys[4] = float(n4.y); ys[5] = float(n5.y);
-  ys[6] = float(n6.y); ys[7] = float(n7.y); ys[8] = float(n8.y);
-  ivec2 vMed = ivec2(floor(med9(xs) + 0.5), floor(med9(ys) + 0.5));
+  int st = max(1, uStep);
+  float minL = 1.0, maxL = 0.0;
+  for (int y = 0; y < uBlock; y += uStride) {
+    for (int x = 0; x < uBlock; x += uStride) {
+      float l = texelFetch(uCur, clamp(o0 + ivec2(x, y), ivec2(0), uSize - 1), 0).r;
+      minL = min(minL, l);
+      maxL = max(maxL, l);
+    }
+  }
+  vec3 c0 = blockYcc(b);
+  float lam = uLambda * mix(1.8, 1.0, smoothstep(0.015, 0.070, maxL - minL));
+
+  ivec2 nb[9];
+  float wc[9];
+  int k = 0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      ivec2 qb = b + ivec2(dx * st, dy * st);
+      nb[k] = readMV(qb);
+      wc[k] = (dx == 0 && dy == 0) ? 1.0 : exp(-length(blockYcc(qb) - c0) * 14.0);
+      k++;
+    }
+  }
+
+  ivec2 vMed = nb[4];
+  float minD = 1e9;
+  for (int i = 0; i < 9; i++) {
+    if (wc[i] < 0.20) continue;
+    float ds = 0.0;
+    for (int j = 0; j < 9; j++) ds += wc[j] * length(vec2(nb[i] - nb[j]));
+    if (ds < minD) { minD = ds; vMed = nb[i]; }
+  }
 
   float best = 1e9;
-  ivec2 bc = n4;
-  considerReg(o0, vMed, vMed, uLambda, best, bc);
-  considerReg(o0, n4, vMed, uLambda, best, bc);
-  considerReg(o0, n1, vMed, uLambda, best, bc);
-  considerReg(o0, n3, vMed, uLambda, best, bc);
-  considerReg(o0, n5, vMed, uLambda, best, bc);
-  considerReg(o0, n7, vMed, uLambda, best, bc);
+  ivec2 bc = nb[4];
+  considerReg(o0, vMed, vMed, lam, best, bc);
+  for (int i = 0; i < 9; i++) considerReg(o0, nb[i], vMed, lam, best, bc);
 
   outColor = encodeFlow(vec2(bc));
 }`;
@@ -387,7 +421,7 @@ void main() {
   outColor = encodeFlow(v);
 }`;
 
-  // RGB-kleurgeleide 3x3 vector-mediaan op dichte flow
+  // RGB-kleurgeleide 2D vector-mediaan op dichte flow
   const FS_FLOW_MEDIAN = (useFloat) => HEAD + FLOW_CODEC(useFloat) + `
 uniform sampler2D uColor;
 uniform sampler2D uFlow;
@@ -400,32 +434,27 @@ float cdist(vec3 a, vec3 b) {
   vec3 d = abs(a - b);
   return 0.5 * ((d.r + d.g + d.b) * (1.0 / 3.0) + max(d.r, max(d.g, d.b)));
 }
-float med9(float a[9]) {
-  for (int i = 0; i < 5; i++) {
-    for (int j = i + 1; j < 9; j++) {
-      if (a[j] < a[i]) { float t = a[i]; a[i] = a[j]; a[j] = t; }
-    }
-  }
-  return a[4];
-}
 void main() {
   ivec2 ip = ivec2(gl_FragCoord.xy);
   vec3 c0 = colorAt(ip);
   vec2 v0 = decodeFlow(texelFetch(uFlow, clamp(ip, ivec2(0), uSize - 1), 0));
-  float xs[9];
-  float ys[9];
+  vec2 vs[9];
   int k = 0;
   for (int dy = -1; dy <= 1; dy++) {
     for (int dx = -1; dx <= 1; dx++) {
       ivec2 q = clamp(ip + ivec2(dx * uStep, dy * uStep), ivec2(0), uSize - 1);
-      vec3 cq = colorAt(q);
-      vec2 vq = cdist(c0, cq) < 0.07 ? decodeFlow(texelFetch(uFlow, q, 0)) : v0;
-      xs[k] = vq.x;
-      ys[k] = vq.y;
+      vs[k] = cdist(c0, colorAt(q)) < 0.07 ? decodeFlow(texelFetch(uFlow, q, 0)) : v0;
       k++;
     }
   }
-  outColor = encodeFlow(vec2(med9(xs), med9(ys)));
+  vec2 best = v0;
+  float minD = 1e9;
+  for (int i = 0; i < 9; i++) {
+    float ds = 0.0;
+    for (int j = 0; j < 9; j++) ds += length(vs[i] - vs[j]);
+    if (ds < minD) { minD = ds; best = vs[i]; }
+  }
+  outColor = encodeFlow(best);
 }`;
 
   // Zuiver RGB-kleurgeleide bilaterale flow-smoothing
@@ -529,110 +558,293 @@ void main() {
   outColor = vec4(total * inv, bad * inv, paletteShift, 1.0);
 }`;
 
-  // Synthese: 1:1 subpixel flow, dual-trace randvolging, strak gewogen patch en occlusie-bescherming
+  // Voorwaartse flow-projectie naar tijdstip alpha op 1/2 resolutie (consistente voorgrond eerst, inconsistente uitschieters achteraan)
+  const VS_FLOW_SPLAT = (useFloat) => `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform sampler2D uFlow;
+uniform sampler2D uOcc;
+uniform ivec2 uFlowSize;
+uniform ivec2 uGridSize;
+uniform vec2 uVideoSize;
+uniform float uFlowDiv;
+uniform float uSrcStep;
+uniform float uShiftScale;
+uniform float uSign;
+uniform float uDepthBias;
+uniform int uHasOcc;
+uniform int uOccCh;
+flat out vec4 vPacked;
+` + FLOW_CODEC(useFloat) + `
+void main() {
+  int idx = gl_VertexID;
+  ivec2 g = ivec2(idx % uGridSize.x, idx / uGridSize.x);
+  ivec2 fc = clamp(ivec2(floor((vec2(g) + 0.5) * uSrcStep)), ivec2(0), uFlowSize - 1);
+  vec2 vFull = decodeFlow(texelFetch(uFlow, fc, 0)) * uFlowDiv;
+  vec2 centerFull = (vec2(g) + 0.5) * (uSrcStep * uFlowDiv);
+  vec2 shifted = centerFull + uShiftScale * vFull;
+  vec2 ndc = (shifted / uVideoSize) * 2.0 - 1.0;
+  float occVal = 0.0;
+  if (uHasOcc == 1) {
+    vec2 oc = texelFetch(uOcc, fc, 0).rg;
+    occVal = uOccCh == 0 ? oc.x : oc.y;
+  }
+  float mag = length(vFull);
+  if (uHasOcc == 1 && occVal > 0.45 && mag > 8.0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 1.0;
+    vPacked = encodeFlow(vec2(0.0));
+    return;
+  }
+  float depth;
+  if (mag < 3.0) {
+    depth = 0.85 + float(uOccCh) * 0.02 + occVal * 0.05;
+  } else {
+    float tier = clamp(0.14 - min(mag, 48.0) / 1024.0 + occVal * 0.25, 0.04, 0.39);
+    depth = clamp(tier + uDepthBias, 0.01, 0.99);
+  }
+  gl_Position = vec4(ndc, depth, 1.0);
+  gl_PointSize = 2.0;
+  vPacked = encodeFlow(vFull * uSign);
+}`;
+
+  const FS_FLOW_SPLAT = HEAD + `
+flat in vec4 vPacked;
+void main() {
+  outColor = vPacked;
+}`;
+
+  // Gaten in het geprojecteerde flowveld opvullen vanuit kleinste geldige achtergrondburen
+  const FS_ALPHA_INPAINT = (useFloat) => HEAD + FLOW_CODEC(useFloat) + `
+uniform sampler2D uProj;
+uniform sampler2D uFallback;
+uniform ivec2 uProjSize;
+uniform ivec2 uFlowSize;
+uniform float uFlowDiv;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec2 v = decodeFlow(texelFetch(uProj, p, 0));
+  if (abs(v.x) < 4000.0 && abs(v.y) < 4000.0) {
+    outColor = encodeFlow(v);
+    return;
+  }
+  vec2 bestMin = vec2(0.0);
+  vec2 sumV = vec2(0.0);
+  float minMag = 1e9;
+  float maxMag = 0.0;
+  int cnt = 0;
+  int rads[4];
+  rads[0] = 1; rads[1] = 2; rads[2] = 4; rads[3] = 8;
+  for (int ri = 0; ri < 4; ri++) {
+    int r = rads[ri];
+    for (int dy = -1; dy <= 1; dy++) {
+      for (int dx = -1; dx <= 1; dx++) {
+        if (dx == 0 && dy == 0) continue;
+        ivec2 q = clamp(p + ivec2(dx * r, dy * r), ivec2(0), uProjSize - 1);
+        vec2 vq = decodeFlow(texelFetch(uProj, q, 0));
+        if (abs(vq.x) < 4000.0 && abs(vq.y) < 4000.0) {
+          float m = dot(vq, vq);
+          if (m < minMag) { minMag = m; bestMin = vq; }
+          if (m > maxMag) maxMag = m;
+          sumV += vq;
+          cnt++;
+        }
+      }
+    }
+    if (cnt > 0) break;
+  }
+  vec2 best;
+  if (cnt == 0) {
+    ivec2 fc = clamp(ivec2(floor((vec2(p) + 0.5) * (vec2(uFlowSize) / vec2(uProjSize)))), ivec2(0), uFlowSize - 1);
+    best = decodeFlow(texelFetch(uFallback, fc, 0)) * uFlowDiv;
+  } else if (minMag < 16.0 && maxMag > 144.0) {
+    best = bestMin;
+  } else {
+    best = sumV / float(cnt);
+  }
+  outColor = encodeFlow(best);
+}`;
+
+  // Randbewuste smoothing over het geprojecteerde flowveld (voorkomt gehallucineerde half-snelheid vectoren op randen)
+  const FS_ALPHA_SMOOTH = (useFloat) => HEAD + FLOW_CODEC(useFloat) + `
+uniform sampler2D uFlow;
+uniform ivec2 uSize;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec2 v0 = decodeFlow(texelFetch(uFlow, p, 0));
+  vec2 acc = v0 * 4.0;
+  float wSum = 4.0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      if (dx == 0 && dy == 0) continue;
+      float gw = (dx == 0 || dy == 0) ? 2.0 : 1.0;
+      ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), uSize - 1);
+      vec2 vq = decodeFlow(texelFetch(uFlow, q, 0));
+      vec2 dv = vq - v0;
+      float w = gw / (1.0 + 0.35 * dot(dv, dv));
+      acc += vq * w;
+      wSum += w;
+    }
+  }
+  outColor = encodeFlow(acc / wSum);
+}`;
+
+  // Ruimtelijke fout- en occlusiekaart op 1/4 resolutie (voorkomt losse pixel-confettifouten)
+  const FS_ALPHA_CONF = (useFloat) => HEAD + FLOW_CODEC(useFloat) + `
+uniform sampler2D uPrev;
+uniform sampler2D uCur;
+uniform sampler2D uFlowAlpha;
+uniform sampler2D uOcc;
+uniform vec2 uVideoSize;
+uniform ivec2 uProjSize;
+uniform ivec2 uFlowSize;
+uniform float uFlowDiv;
+uniform float uAlpha;
+uniform int uBoth;
+float df(vec3 a, vec3 b) {
+  vec3 d = abs(a - b);
+  return (d.r + d.g + d.b) * (1.0 / 3.0);
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / vec2(uProjSize);
+  vec2 pn = uv * uVideoSize;
+  ivec2 pc = clamp(ivec2(gl_FragCoord.xy), ivec2(0), uProjSize - 1);
+  vec2 v = decodeFlow(texelFetch(uFlowAlpha, pc, 0));
+  vec2 pP = pn + uAlpha * v;
+  vec2 pC = pn - (1.0 - uAlpha) * v;
+  vec2 sz = uVideoSize;
+  bool oobP = pP.x < 0.5 || pP.y < 0.5 || pP.x > sz.x - 0.5 || pP.y > sz.y - 0.5;
+  bool oobC = pC.x < 0.5 || pC.y < 0.5 || pC.x > sz.x - 0.5 || pC.y > sz.y - 0.5;
+
+  float occPrev = 0.0;
+  float occCur = 0.0;
+  if (uBoth == 1) {
+    occPrev = texelFetch(uOcc, clamp(ivec2(floor(pC / uFlowDiv)), ivec2(0), uFlowSize - 1), 0).x;
+    occCur = texelFetch(uOcc, clamp(ivec2(floor(pP / uFlowDiv)), ivec2(0), uFlowSize - 1), 0).y;
+  }
+
+  float err = 0.05;
+  if (oobP && oobC) {
+    err = 1.0;
+  } else if (oobP != oobC) {
+    vec3 pz = texture(uPrev, uv).rgb;
+    vec3 cz = texture(uCur, uv).rgb;
+    vec3 ws = oobP ? texture(uCur, pC / sz).rgb : texture(uPrev, pP / sz).rgb;
+    float st = 1.0 - smoothstep(0.015, 0.05, df(pz, cz));
+    float dev = max(0.0, df(ws, mix(pz, cz, 0.5)) - 0.035) * st;
+    err = 0.05 + dev * 3.0;
+  } else if (!oobP && !oobC) {
+    vec3 P = texture(uPrev, pP / sz).rgb;
+    vec3 C = texture(uCur, pC / sz).rgb;
+    vec3 ps[9];
+    vec3 cs[9];
+    float wts[9];
+    ps[0] = P; cs[0] = C; wts[0] = 2.0;
+    vec2 offs[8];
+    offs[0] = vec2(1.5, 0.0);   offs[1] = vec2(-1.5, 0.0);
+    offs[2] = vec2(0.0, 1.5);   offs[3] = vec2(0.0, -1.5);
+    offs[4] = vec2(2.5, 2.5);   offs[5] = vec2(-2.5, -2.5);
+    offs[6] = vec2(2.5, -2.5);  offs[7] = vec2(-2.5, 2.5);
+    vec3 sumP = P * 2.0;
+    vec3 sumC = C * 2.0;
+    float wSum = 2.0;
+    for (int i = 0; i < 8; i++) {
+      float wt = i < 4 ? 1.0 : 0.5;
+      vec3 pk = texture(uPrev, (pP + offs[i]) / sz).rgb;
+      vec3 ck = texture(uCur, (pC + offs[i]) / sz).rgb;
+      ps[i + 1] = pk; cs[i + 1] = ck; wts[i + 1] = wt;
+      sumP += pk * wt; sumC += ck * wt; wSum += wt;
+    }
+    vec3 meanP = sumP / wSum;
+    vec3 meanC = sumC / wSum;
+    float zmErr = 0.0;
+    for (int i = 0; i < 9; i++) zmErr += wts[i] * df(ps[i] - meanP, cs[i] - meanC);
+    zmErr /= wSum;
+    float photoErr = max(zmErr + max(0.0, df(meanP, meanC) - 0.035) * 0.65, 0.5 * df(P, C));
+    float oneSided = smoothstep(0.30, 0.85, abs(occPrev - occCur));
+    float uncertain = min(occPrev, occCur);
+    float badUncertain = uncertain * (0.04 + 0.14 * smoothstep(0.02, 0.08, photoErr));
+    err = mix(photoErr, min(photoErr, 0.04), oneSided) + badUncertain + 0.02 * oneSided;
+  }
+  outColor = vec4(clamp(err, 0.0, 1.0), occPrev, occCur, 1.0);
+}`;
+
+  // Zachte ruimtelijke blur over fout- en occlusiekaart
+  const FS_CONF_BLUR = HEAD + `
+uniform sampler2D uConf;
+uniform ivec2 uSize;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec3 acc = vec3(0.0);
+  float wSum = 0.0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      float w = (dx == 0 && dy == 0) ? 4.0 : ((dx == 0 || dy == 0) ? 2.0 : 1.0);
+      ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), uSize - 1);
+      acc += texelFetch(uConf, q, 0).rgb * w;
+      wSum += w;
+    }
+  }
+  outColor = vec4(acc / wSum, 1.0);
+}`;
+
+  // Synthese: AviSynth-stijl Overlapped Block Motion Compensation (OBMC) met vloeiende flow-projectie
   const FS_SYNTH = (useFloat) => HEAD + FLOW_CODEC(useFloat) + CUT_TEST + `
 uniform sampler2D uPrev;
 uniform sampler2D uCur;
-uniform sampler2D uFlowF;
-uniform sampler2D uFlowB;
-uniform sampler2D uOcc;
+uniform sampler2D uFlowAlpha;
+uniform sampler2D uErrAlpha;
 uniform sampler2D uCut;
 uniform vec2 uVideoSize;
 uniform vec2 uCanvasSize;
-uniform ivec2 uFlowSize;
-uniform float uFlowDiv;
+uniform ivec2 uProjSize;
 uniform float uAlpha;
 uniform float uFbLo;
 uniform float uFbHi;
 uniform float uFbBlend;
 uniform float uCutThr;
-uniform int uBoth;
 
-vec2 readF(vec2 pn) {
-  vec2 p = clamp(pn / uFlowDiv - 0.5, vec2(0.0), vec2(uFlowSize) - 1.0);
+vec2 readAlphaFlow(vec2 pn) {
+  vec2 p = clamp((pn / uVideoSize) * vec2(uProjSize) - 0.5, vec2(0.0), vec2(uProjSize) - 1.0);
   ivec2 i0 = ivec2(floor(p));
   vec2 f = fract(p);
-  vec2 v00 = decodeFlow(texelFetch(uFlowF, i0, 0));
-  vec2 v10 = decodeFlow(texelFetch(uFlowF, min(i0 + ivec2(1, 0), uFlowSize - 1), 0));
-  vec2 v01 = decodeFlow(texelFetch(uFlowF, min(i0 + ivec2(0, 1), uFlowSize - 1), 0));
-  vec2 v11 = decodeFlow(texelFetch(uFlowF, min(i0 + ivec2(1, 1), uFlowSize - 1), 0));
-  return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y) * uFlowDiv;
-}
-vec2 readB(vec2 pn) {
-  vec2 p = clamp(pn / uFlowDiv - 0.5, vec2(0.0), vec2(uFlowSize) - 1.0);
-  ivec2 i0 = ivec2(floor(p));
-  vec2 f = fract(p);
-  vec2 v00 = decodeFlow(texelFetch(uFlowB, i0, 0));
-  vec2 v10 = decodeFlow(texelFetch(uFlowB, min(i0 + ivec2(1, 0), uFlowSize - 1), 0));
-  vec2 v01 = decodeFlow(texelFetch(uFlowB, min(i0 + ivec2(0, 1), uFlowSize - 1), 0));
-  vec2 v11 = decodeFlow(texelFetch(uFlowB, min(i0 + ivec2(1, 1), uFlowSize - 1), 0));
-  return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y) * uFlowDiv;
-}
-vec3 readOcc(vec2 pn) {
-  ivec2 p = clamp(ivec2(floor(pn / uFlowDiv)), ivec2(0), uFlowSize - 1);
-  return texelFetch(uOcc, p, 0).rgb;
+  vec2 v00 = decodeFlow(texelFetch(uFlowAlpha, i0, 0));
+  vec2 v10 = decodeFlow(texelFetch(uFlowAlpha, min(i0 + ivec2(1, 0), uProjSize - 1), 0));
+  vec2 v01 = decodeFlow(texelFetch(uFlowAlpha, min(i0 + ivec2(0, 1), uProjSize - 1), 0));
+  vec2 v11 = decodeFlow(texelFetch(uFlowAlpha, min(i0 + ivec2(1, 1), uProjSize - 1), 0));
+  return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
 }
 float df(vec3 a, vec3 b) {
   vec3 d = abs(a - b);
   return (d.r + d.g + d.b) * (1.0 / 3.0);
 }
-void patchEval(vec2 pP, vec2 pC, float a, vec2 sz, out vec3 col, out float err) {
+vec3 sharpSample(sampler2D tex, vec2 p, vec2 sz) {
+  vec2 uv = p / sz;
+  vec3 c = texture(tex, uv).rgb;
+  vec2 fp = fract(p - 0.5);
+  float sub = 4.0 * (fp.x * (1.0 - fp.x) + fp.y * (1.0 - fp.y));
+  if (sub < 0.05) return c;
+  vec2 px = 0.75 / sz;
+  vec3 n = texture(tex, uv + vec2(0.0, px.y)).rgb;
+  vec3 s = texture(tex, uv - vec2(0.0, px.y)).rgb;
+  vec3 e = texture(tex, uv + vec2(px.x, 0.0)).rgb;
+  vec3 w = texture(tex, uv - vec2(px.x, 0.0)).rgb;
+  return clamp(c + (0.045 * sub) * (4.0 * c - n - s - e - w), 0.0, 1.0);
+}
+vec3 obmcSample(vec2 pn, vec2 v, vec2 sz, float a, float missingPrev, float missingCur) {
+  vec2 pP = pn + a * v;
+  vec2 pC = pn - (1.0 - a) * v;
   bool oobP = pP.x < 0.5 || pP.y < 0.5 || pP.x > sz.x - 0.5 || pP.y > sz.y - 0.5;
   bool oobC = pC.x < 0.5 || pC.y < 0.5 || pC.x > sz.x - 0.5 || pC.y > sz.y - 0.5;
-  vec3 P = texture(uPrev, pP / sz).rgb;
-  vec3 C = texture(uCur, pC / sz).rgb;
-  if (oobP || oobC) {
-    col = oobP ? C : P;
-    err = oobP && oobC ? 1.0 : 0.05;
-    return;
-  }
-  float missingPrev = uBoth == 1 ? readOcc(pC).x : 0.0;
-  float missingCur = uBoth == 1 ? readOcc(pP).y : 0.0;
-
-  vec3 ps[9];
-  vec3 cs[9];
-  float wts[9];
-  ps[0] = P; cs[0] = C; wts[0] = 2.0;
-
-  vec2 offs[8];
-  offs[0] = vec2(1.0, 0.0);   offs[1] = vec2(-1.0, 0.0);
-  offs[2] = vec2(0.0, 1.0);   offs[3] = vec2(0.0, -1.0);
-  offs[4] = vec2(2.0, 2.0);   offs[5] = vec2(-2.0, -2.0);
-  offs[6] = vec2(2.0, -2.0);  offs[7] = vec2(-2.0, 2.0);
-
-  vec3 sumP = P * 2.0;
-  vec3 sumC = C * 2.0;
-  float wSum = 2.0;
-  for (int i = 0; i < 8; i++) {
-    float wt = i < 4 ? 1.0 : 0.5;
-    vec3 pk = texture(uPrev, (pP + offs[i]) / sz).rgb;
-    vec3 ck = texture(uCur, (pC + offs[i]) / sz).rgb;
-    ps[i + 1] = pk;
-    cs[i + 1] = ck;
-    wts[i + 1] = wt;
-    sumP += pk * wt;
-    sumC += ck * wt;
-    wSum += wt;
-  }
-  vec3 meanP = sumP / wSum;
-  vec3 meanC = sumC / wSum;
-  float zmErr = 0.0;
-  for (int i = 0; i < 9; i++) {
-    zmErr += wts[i] * df(ps[i] - meanP, cs[i] - meanC);
-  }
-  zmErr /= wSum;
-  float meanShift = df(meanP, meanC);
-  float centerErr = df(P, C);
-  float photoErr = max(zmErr + max(0.0, meanShift - 0.035) * 0.65, 0.5 * centerErr);
-  float oneSided = smoothstep(0.30, 0.85, abs(missingPrev - missingCur));
-  float uncertain = min(missingPrev, missingCur);
-  // A strong match from the visible side can still be useful at an occlusion.
-  err = mix(photoErr, min(photoErr, 0.04), oneSided) + 0.22 * uncertain + 0.02 * oneSided;
-
+  if (oobP && !oobC) return texture(uCur, pC / sz).rgb;
+  if (oobC && !oobP) return texture(uPrev, pP / sz).rgb;
+  vec3 P = sharpSample(uPrev, pP, sz);
+  vec3 C = sharpSample(uCur, pC, sz);
   float wP = (1.0 - a) * (1.0 - missingPrev);
   float wC = a * (1.0 - missingCur);
   float ws = wP + wC;
-  col = ws > 1e-4 ? (P * wP + C * wC) / ws : (a < 0.5 ? P : C);
+  return ws > 1e-4 ? (P * wP + C * wC) / ws : (a < 0.5 ? P : C);
 }
 float staticOverlayMask(vec2 pn, vec2 sz, float flowMag) {
   if (flowMag < 2.0) return 0.0;
@@ -665,78 +877,71 @@ void main() {
   vec3 cutInfo = texelFetch(uCut, ivec2(0), 0).rgb;
   if (sceneCut(cutInfo, uCutThr)) { outColor = vec4(pz, 1.0); return; }
 
+  vec2 sz = uVideoSize;
+  vec2 pn = uv * sz;
+  vec2 v0 = readAlphaFlow(pn);
+  vec2 vL = readAlphaFlow(pn - vec2(3.0, 0.0));
+  vec2 vR = readAlphaFlow(pn + vec2(3.0, 0.0));
+  vec2 vD = readAlphaFlow(pn - vec2(0.0, 3.0));
+  vec2 vU = readAlphaFlow(pn + vec2(0.0, 3.0));
+
+  vec3 confInfo = texture(uErrAlpha, uv).rgb;
+  float missingPrev = confInfo.g;
+  float missingCur = confInfo.b;
+
+  vec2 pP0 = pn + a * v0;
+  vec2 pC0 = pn - (1.0 - a) * v0;
+  bool oobP0 = pP0.x < 0.5 || pP0.y < 0.5 || pP0.x > sz.x - 0.5 || pP0.y > sz.y - 0.5;
+  bool oobC0 = pC0.x < 0.5 || pC0.y < 0.5 || pC0.x > sz.x - 0.5 || pC0.y > sz.y - 0.5;
+  vec3 P0 = sharpSample(uPrev, pP0, sz);
+  vec3 C0 = sharpSample(uCur, pC0, sz);
+  vec3 c0Col;
+  if (oobP0 && !oobC0) c0Col = texture(uCur, pC0 / sz).rgb;
+  else if (oobC0 && !oobP0) c0Col = texture(uPrev, pP0 / sz).rgb;
+  else {
+    float wP0 = (1.0 - a) * (1.0 - missingPrev);
+    float wC0 = a * (1.0 - missingCur);
+    float ws0 = wP0 + wC0;
+    c0Col = ws0 > 1e-4 ? (P0 * wP0 + C0 * wC0) / ws0 : (a < 0.5 ? P0 : C0);
+  }
+  float localErr = (!oobP0 && !oobC0) ? df(P0, C0) : confInfo.r;
+
+  // Randbewuste Overlapped Block Motion Compensation: alleen buurvensters uit hetzelfde bewegingsvlak mengen
+  float w0 = 0.64;
+  float wL = 0.09 / (1.0 + 0.28 * dot(vL - v0, vL - v0));
+  float wR = 0.09 / (1.0 + 0.28 * dot(vR - v0, vR - v0));
+  float wD = 0.09 / (1.0 + 0.28 * dot(vD - v0, vD - v0));
+  float wU = 0.09 / (1.0 + 0.28 * dot(vU - v0, vU - v0));
+  vec3 bestCol = (
+    c0Col * w0 +
+    obmcSample(pn, vL, sz, a, missingPrev, missingCur) * wL +
+    obmcSample(pn, vR, sz, a, missingPrev, missingCur) * wR +
+    obmcSample(pn, vD, sz, a, missingPrev, missingCur) * wD +
+    obmcSample(pn, vU, sz, a, missingPrev, missingCur) * wU
+  ) / (w0 + wL + wR + wD + wU);
+
   vec3 blend = mix(pz, cz, a);
   vec3 nearest = a < 0.5 ? pz : cz;
-  float bestErr = 1.0;
-  vec3 bestCol = blend;
-  float flowMag = 0.0;
+  float oneSided = smoothstep(0.25, 0.70, abs(missingPrev - missingCur));
+  float err = mix(max(confInfo.r, localErr * 0.58), confInfo.r, oneSided);
 
-  {
-    vec2 sz = uVideoSize;
-    vec2 pn = uv * sz;
-
-    vec2 vfD = readF(pn);
-    vec2 vfT = readF(pn - (1.0 - a) * vfD);
-    vec3 colF;
-    float errF;
-    patchEval(pn + a * vfD, pn - (1.0 - a) * vfD, a, sz, colF, errF);
-    vec2 vf = vfD;
-    if (length(vfT - vfD) > 1.5) {
-      vec3 colT;
-      float errT;
-      patchEval(pn + a * vfT, pn - (1.0 - a) * vfT, a, sz, colT, errT);
-      if (errT < errF) {
-        colF = colT;
-        errF = errT;
-        vf = vfT;
-      }
-    }
-    flowMag = length(vf);
-    bestCol = colF;
-    bestErr = errF;
-
-    if (uBoth == 1) {
-      vec2 vbD = readB(pn);
-      vec2 vbT = readB(pn - a * vbD);
-      vec3 colB;
-      float errB;
-      patchEval(pn - a * vbD, pn + (1.0 - a) * vbD, a, sz, colB, errB);
-      vec2 vb = vbD;
-      if (length(vbT - vbD) > 1.5) {
-        vec3 colBT;
-        float errBT;
-        patchEval(pn - a * vbT, pn + (1.0 - a) * vbT, a, sz, colBT, errBT);
-        if (errBT < errB) {
-          colB = colBT;
-          errB = errBT;
-          vb = vbT;
-        }
-      }
-      flowMag = max(flowMag, length(vb));
-
-      float minErr = min(errF, errB);
-      float similarScore = 1.0 - smoothstep(0.01, 0.07, abs(errF - errB));
-      float disagreement = smoothstep(2.0, 12.0, length(vf + vb)) * similarScore;
-
-      if (df(colF, colB) > 0.08) {
-        bestCol = errF <= errB ? colF : colB;
-        bestErr = minErr + 0.12 * disagreement;
-      } else {
-        float wF = exp(-(errF - minErr) * 32.0);
-        float wB = exp(-(errB - minErr) * 32.0);
-        bestCol = (colF * wF + colB * wB) / (wF + wB);
-        bestErr = minErr + 0.04 * disagreement;
-      }
-    }
-
-    float stMask = staticOverlayMask(pn, sz, flowMag);
-    if (stMask > 0.001) {
-      bestCol = mix(bestCol, blend, stMask);
-      bestErr *= (1.0 - stMask);
+  float flowMag = length(v0);
+  if (flowMag < 4.0) {
+    float zeroErr = df(pz, cz);
+    float preferStatic = smoothstep(0.035, 0.010, zeroErr) * smoothstep(zeroErr * 1.4, zeroErr * 2.4 + 0.01, localErr);
+    if (preferStatic > 0.001) {
+      bestCol = mix(bestCol, blend, preferStatic);
+      err = mix(err, zeroErr, preferStatic);
     }
   }
 
-  float conf = smoothstep(uFbLo, uFbHi, bestErr);
+  float stMask = staticOverlayMask(pn, sz, flowMag);
+  if (stMask > 0.001) {
+    bestCol = mix(bestCol, blend, stMask);
+    err *= (1.0 - stMask);
+  }
+
+  float conf = smoothstep(uFbLo, uFbHi, err);
   float blendAllowed = 1.0 - smoothstep(0.04, 0.15, df(pz, cz));
   vec3 fallback = mix(nearest, blend, uFbBlend * blendAllowed);
   outColor = vec4(mix(bestCol, fallback, conf), 1.0);
@@ -762,6 +967,11 @@ void main() {
         flowSmooth: this._link(FS_FLOW_SMOOTH(this.useFloatFlow)),
         occlusion: this._link(FS_OCCLUSION(this.useFloatFlow)),
         cut: this._link(FS_CUT(this.useFloatFlow)),
+        flowSplat: this._link(FS_FLOW_SPLAT, VS_FLOW_SPLAT(this.useFloatFlow)),
+        alphaInpaint: this._link(FS_ALPHA_INPAINT(this.useFloatFlow)),
+        alphaSmooth: this._link(FS_ALPHA_SMOOTH(this.useFloatFlow)),
+        alphaConf: this._link(FS_ALPHA_CONF(this.useFloatFlow)),
+        confBlur: this._link(FS_CONF_BLUR),
         synth: this._link(FS_SYNTH(this.useFloatFlow)),
       };
     }
@@ -787,16 +997,18 @@ void main() {
      * Links a fragment shader with the shared fullscreen quad vertex shader and caches uniform metadata.
      * Returns the program handle and uniform map.
      */
-    _link(fsSrc) {
+    _link(fsSrc, vsSrc = null) {
       const gl = this.gl;
+      const vs = vsSrc ? this._compile(gl.VERTEX_SHADER, vsSrc) : this.vsQuad;
       const fs = this._compile(gl.FRAGMENT_SHADER, fsSrc);
       const p = gl.createProgram();
-      gl.attachShader(p, this.vsQuad);
+      gl.attachShader(p, vs);
       gl.attachShader(p, fs);
       gl.linkProgram(p);
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
         throw new Error('Link-fout: ' + gl.getProgramInfoLog(p));
       }
+      if (vsSrc) gl.deleteShader(vs);
       gl.deleteShader(fs);
 
       const uniforms = {};

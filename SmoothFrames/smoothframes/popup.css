@@ -3,15 +3,36 @@ body { width: 280px; margin: 0; padding: 14px; font: 13px/1.4 system-ui, sans-se
 header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 h1 { font-size: 16px; margin: 0; }
 .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px; }
-select { background: #2a2a31; color: #eee; border: 1px solid #3a3a44; border-radius: 6px; padding: 5px 8px; font: inherit; }
-.check { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
+/* Dropdowns - Uniform dark control surface with smooth focus/hover feedback */
+select { background: #2a2a31; color: #eee; border: 1px solid #3a3a44; border-radius: 6px; padding: 5px 8px; font: inherit; cursor: pointer; transition: background-color .15s, border-color .15s; }
+/* Dropdowns hover - Subtle border and background lift when enabled */
+select:hover:not(:disabled) { background: #32323b; border-color: #525260; }
+/* Checkbox rows - Inline alignment with clickable label cue */
+.check { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; transition: color .15s; }
+/* Checkbox rows hover - Brightens label text on pointer hover */
+.check:hover { color: #fff; }
+/* Checkbox inputs - Native accent tint and smooth hover feel */
+.check input { accent-color: #3b82f6; cursor: pointer; }
 .hint { color: #8d8d99; font-size: 11px; margin: 12px 0 0; }
 .switch { position: relative; width: 40px; height: 22px; display: inline-block; }
 .switch input { opacity: 0; width: 0; height: 0; }
-.switch span { position: absolute; inset: 0; background: #444; border-radius: 22px; transition: .2s; cursor: pointer; }
+/* Toggle track - Smooth pill background with hover readiness */
+.switch span { position: absolute; inset: 0; background: #444; border-radius: 22px; transition: background-color .2s, box-shadow .15s; cursor: pointer; }
+/* Toggle track hover - Subtle lighten on inactive switch track */
+.switch:hover span { background: #52525e; }
 .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; }
 .switch input:checked + span { background: #3b82f6; }
+/* Toggle track checked hover - Gentle brightness lift on active switch */
+.switch:hover input:checked + span { background: #4f90f8; }
+/* Toggle keyboard focus - Visible ring around visual switch pill */
+.switch input:focus-visible + span { outline: 2px solid #60a5fa; outline-offset: 2px; }
 .switch input:checked + span::before { transform: translateX(18px); }
 h1 small { font-size: 11px; color: #8d8d99; font-weight: 400; margin-left: 4px; }
-#adv { width: 100%; margin-top: 10px; background: #2a2a31; color: #eee; border: 1px solid #3a3a44; border-radius: 6px; padding: 7px; font: inherit; cursor: pointer; }
-#adv:hover { background: #33333c; }
+/* Options button - Full-width action trigger with crisp hover transition */
+#adv { width: 100%; margin-top: 10px; background: #2a2a31; color: #eee; border: 1px solid #3a3a44; border-radius: 6px; padding: 7px; font: inherit; cursor: pointer; transition: background-color .15s, border-color .15s; }
+/* Options button hover - Highlights surface and border cleanly */
+#adv:hover { background: #34343e; border-color: #545464; }
+/* Options button active - Subtle darken on press feedback */
+#adv:active { background: #24242b; }
+/* Interactive controls focus - Clear keyboard focus ring without mouse clutter */
+select:focus-visible, button:focus-visible, .check input:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }

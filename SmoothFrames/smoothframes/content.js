@@ -5,7 +5,7 @@
  * (geluid, buffer, controls), alleen het beeld wordt vervangen.
  *
  * Timing: we tonen steeds het interval tussen frame N en N+1 nadat N+1 binnen
- * is. Het beeld loopt daardoor ongeveer 1 frame (~20-40 ms) achter op het geluid.
+ * is. Het beeld loopt één à twee bronframes achter op het geluid.
  */
 (() => {
   'use strict';
@@ -49,11 +49,15 @@
   }
 
   measureRefresh();
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) measureRefresh(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) measureRefresh();
+    else for (const s of live) s.resetTiming();
+  });
 
   /* ---------- sessie per video ---------- */
   const sessions = new WeakMap();
   const live = new Set();
+  const resetEvents = ['seeking', 'waiting', 'pause', 'ended', 'enterpictureinpicture'];
 
   class Session {
     constructor(video) {
@@ -65,33 +69,47 @@
       this.engaged = false;
       this.failed = false;
       this.lastMT = -1;
+      this.lastPresented = 0;
       this.fd = 0;
       this.badFdCount = 0;
       this.t0 = 0;
       this.lastA = -1;
       this.dirty = true;
       this.rafId = 0;
-      this.vw = 0;
-      this.vh = 0;
-      this.bs = 0;
       this.layoutTick = 0;
       this.fps = 0;
       this.onFrame = this.onFrame.bind(this);
       this.onRaf = this.onRaf.bind(this);
       this.ro = null;
+      this.callbackId = 0;
+      this.stopped = false;
+      this.resetTiming = () => {
+        this.lastMT = -1;
+        this.lastPresented = 0;
+        this.badFdCount = 0;
+        this.disengage();
+      };
+      this.resetCadence = () => { this.fd = 0; this.resetTiming(); };
+      this.onLoadStart = () => { this.failed = false; this.resetCadence(); };
     }
 
+    /**
+     * Registers frame callback and playback reset listeners for seeks, source reloads, and speed changes.
+     * Prevents stale frame durations after scrubbing or playbackRate changes.
+     */
     start() {
-      this.v.requestVideoFrameCallback(this.onFrame);
-      this.v.addEventListener('loadstart', () => { this.failed = false; this.lastMT = -1; this.fd = 0; });
+      this.callbackId = this.v.requestVideoFrameCallback(this.onFrame);
+      this.v.addEventListener('loadstart', this.onLoadStart);
+      this.v.addEventListener('ratechange', this.resetCadence);
+      for (const type of resetEvents) this.v.addEventListener(type, this.resetTiming);
     }
 
     shouldEngage() {
       const v = this.v;
-      if (this.failed || !isOn() || !this.fd) return false;
+      if (this.failed || !isOn() || !this.fd || document.hidden || v.paused || v.seeking) return false;
       if (v.mediaKeys) return false;                         // DRM (Netflix e.d.): niet leesbaar
       if (!v.videoWidth || v.readyState < 2) return false;
-      if (document.pictureInPictureElement === v) return false;
+      if (document.pictureInPictureElement === v || v.matches(':fullscreen')) return false;
       if (v.clientWidth < 320 || v.clientHeight < 180) return false;
       return this.fps * 1.2 < refreshHz;                     // 60 fps op 60 Hz: niets te winnen
     }
@@ -102,16 +120,23 @@
      */
     onFrame(now, meta) {
       const v = this.v;
-      v.requestVideoFrameCallback(this.onFrame);
-      if (!v.isConnected) { this.disengage(); return; }
+      if (this.stopped) return;
+      this.callbackId = v.requestVideoFrameCallback(this.onFrame);
+      if (!v.isConnected || document.hidden || v.paused || v.seeking) {
+        this.resetTiming();
+        return;
+      }
 
       const rate = v.playbackRate || 1;
       const md = meta.mediaTime - this.lastMT;
-      const normal = this.lastMT >= 0 && md > 0 && md < 0.25;
+      const normal = this.lastMT >= 0 && Number.isFinite(md) && md > 0;
+      const frames = this.lastPresented > 0 && meta.presentedFrames > this.lastPresented
+        ? meta.presentedFrames - this.lastPresented : 1;
       this.lastMT = meta.mediaTime;
+      this.lastPresented = meta.presentedFrames;
       let dropped = false;
       if (normal) {
-        const fd = (md / rate) * 1000;
+        const fd = (md / (rate * frames)) * 1000;
         dropped = this.fd > 0 && fd > this.fd * 1.6;
         if (!this.fd || (fd > this.fd * 0.55 && fd < this.fd * 1.55)) {
           this.fd = this.fd ? this.fd * 0.85 + fd * 0.15 : fd;
@@ -130,7 +155,7 @@
       if (!this.engaged) return;
 
       try {
-        this.feed(normal, now, dropped);
+        this.feed(normal && !dropped && frames === 1, meta.expectedDisplayTime ?? now);
       } catch (e) {
         this.fail(e);
       }
@@ -138,33 +163,32 @@
 
     /**
      * Uploads the current video frame to SFEngine and locks display phase t0 to minimize cadence jitter.
-     * Keeps the ring buffer active on isolated dropped frames and only resets on seeks or resolution changes.
+     * Starts a new sequence after a gap instead of estimating motion across it.
      */
-    feed(normal, now, dropped) {
+    feed(continuous, displayTime) {
       const v = this.v;
       const e = this.engine;
-      let ok = normal;
-      if (v.videoWidth !== this.vw || v.videoHeight !== this.vh || this.bs !== engineParams.blockSize) {
-        this.vw = v.videoWidth;
-        this.vh = v.videoHeight;
-        this.bs = engineParams.blockSize;
-        e.setup(this.vw, this.vh, this.bs);
-        ok = false;
+      const { videoWidth: width, videoHeight: height } = v;
+      const res = e.res;
+      const { blockSize, flowResolution } = engineParams;
+      if (!res || width !== res.vw || height !== res.vh || blockSize !== res.bs ||
+          flowResolution !== res.flowResolution) {
+        e.setup(width, height, blockSize, flowResolution);
       }
       e.setParams(engineParams);
-      const s = Math.min(1, eff.maxCanvas / this.vw);
-      e.setCanvasSize(Math.round(this.vw * s), Math.round(this.vh * s));
+      const s = Math.min(1, eff.maxCanvas / width);
+      e.setCanvasSize(Math.round(width * s), Math.max(1, Math.round(height * s)));
 
-      const active = e.push(v, ok, !dropped);
+      const active = e.push(v, continuous);
       if (!active) {
-        this.t0 = now - 2 * this.fd;     // toon meteen het gebufferde echte frame tijdens opstart/seek
-      } else if (this.t0 < now - 1.5 * this.fd) {
-        this.t0 = now;
+        this.t0 = displayTime - 2 * this.fd;
+      } else if (this.t0 < displayTime - 1.5 * this.fd) {
+        this.t0 = displayTime;
       } else {
         // fasevergrendeling: vlakt jitter uit zonder grote fase-afwijking op te bouwen
         const pred = this.t0 + this.fd;
-        const err = now - pred;
-        this.t0 = Math.abs(err) > this.fd * 0.28 ? now : pred + 0.22 * err;
+        const err = displayTime - pred;
+        this.t0 = Math.abs(err) > this.fd * 0.28 ? displayTime : pred + 0.22 * err;
       }
       this.dirty = true;
     }
@@ -178,10 +202,11 @@
       let a = (t - this.t0) / this.fd;
       a = a < 0 ? 0 : a > 1 ? 1 : a;
       const m = mult();
-      if (m) a = Math.round(a * m) / m;
+      if (m && a < 1) a = Math.floor(a * m) / m;
       if (!this.dirty && a === this.lastA) return;
       try {
         this.engine.draw(a);
+        if (this.canvas.style.display !== 'block') this.canvas.style.display = 'block';
       } catch (e) {
         this.fail(e);
         return;
@@ -207,7 +232,9 @@
       v.parentNode.insertBefore(c, v.nextSibling);
       this.canvas = c;
       this.engine = new SFEngine(c);
-      c.addEventListener('webglcontextlost', () => this.fail(new Error('WebGL-context verloren')));
+      c.addEventListener('webglcontextlost', () => {
+        if (this.canvas === c) this.fail(new Error('WebGL-context verloren'));
+      });
 
       const b = document.createElement('div');
       b.setAttribute('data-smoothframes-badge', '');
@@ -266,7 +293,7 @@
       if (!settings.showBadge) { this.badge.style.opacity = '0'; return; }
       const m = mult();
       const out = m ? Math.min(Math.round(this.fps * m), refreshHz) : refreshHz;
-      this.badge.textContent = `SmoothFrames  ${Math.round(this.fps)} → ${out} fps`;
+      this.badge.textContent = `SmoothFrames  ${Math.round(this.fps)} → ${out} fps (doel)`;
       this.badge.style.opacity = '1';
       clearTimeout(this.badgeTimer);
       this.badgeTimer = setTimeout(() => { if (this.badge) this.badge.style.opacity = '0'; }, 3500);
@@ -276,9 +303,8 @@
       if (this.engaged) return;
       try {
         if (!this.canvas) this.createOverlay();
-        this.canvas.style.display = 'block';
+        this.canvas.style.display = 'none';
         this.engaged = true;
-        this.vw = this.vh = 0;
         this.lastA = -1;
         this.dirty = true;
         this.syncLayout();
@@ -294,6 +320,7 @@
       if (!this.engaged) return;
       this.engaged = false;
       cancelAnimationFrame(this.rafId);
+      this.engine.reset();
       if (this.canvas) this.canvas.style.display = 'none';
       if (this.badge) this.badge.style.opacity = '0';
     }
@@ -302,11 +329,21 @@
       console.warn('[SmoothFrames] uitgeschakeld voor deze video:', e && e.message ? e.message : e);
       this.failed = true;
       this.disengage();
-      this.destroy();
+      this.releaseOverlay();
     }
 
     destroy() {
+      this.stopped = true;
+      if (this.callbackId && this.v.cancelVideoFrameCallback) this.v.cancelVideoFrameCallback(this.callbackId);
+      this.v.removeEventListener('loadstart', this.onLoadStart);
+      this.v.removeEventListener('ratechange', this.resetCadence);
+      for (const type of resetEvents) this.v.removeEventListener(type, this.resetTiming);
+      this.releaseOverlay();
+    }
+
+    releaseOverlay() {
       cancelAnimationFrame(this.rafId);
+      clearTimeout(this.badgeTimer);
       if (this.ro) { this.ro.disconnect(); this.ro = null; }
       if (this.engine) { this.engine.destroy(); this.engine = null; }
       if (this.canvas) { this.canvas.remove(); this.canvas = null; }
@@ -329,17 +366,25 @@
     if (root.querySelectorAll) root.querySelectorAll('video').forEach(track);
   }
 
+  function removeDisconnectedSessions() {
+    for (const s of live) {
+      if (s.v.isConnected) continue;
+      s.destroy();
+      sessions.delete(s.v);
+      live.delete(s);
+    }
+  }
+
   new MutationObserver((muts) => {
     for (const m of muts) {
       m.addedNodes.forEach((n) => { if (n.nodeType === 1) scan(n); });
     }
+    if (muts.some((m) => m.removedNodes.length)) removeDisconnectedSessions();
   }).observe(document.documentElement, { childList: true, subtree: true });
   scan(document);
   setInterval(() => {
     scan(document);
-    for (const s of live) {
-      if (!s.v.isConnected) { s.destroy(); live.delete(s); }
-    }
+    removeDisconnectedSessions();
   }, 3000);
 
   /* ---------- instellingen ---------- */
@@ -363,7 +408,7 @@
     });
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'sync') return;
-      for (const k in changes) settings[k] = changes[k].newValue;
+      for (const k in changes) settings[k] = changes[k].newValue ?? DEFAULTS[k];
       refreshDerived();
       applySettings();
     });

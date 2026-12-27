@@ -9,21 +9,27 @@
 <main>
   <header>
     <h1>SmoothFrames <small id="ver"></small></h1>
-    <p>Alle wijzigingen gelden direct op open video's. Past je een schuif aan, dan wordt het profiel "Aangepast".</p>
+    <p>Wijzigingen gelden direct voor open video's.</p>
   </header>
 
+  <section>
+    <h2>Profielen</h2>
+    <div id="g-profiles"></div>
+    <p id="preset-detail" class="sub"></p>
+    <button id="edit-custom" type="button">Maak eigen profiel</button>
+  </section>
   <section>
     <h2>Algemeen</h2>
     <div id="g-general"></div>
   </section>
   <section>
     <h2>Bewegingsschatting</h2>
-    <p class="sub">Hoe ver en hoe nauwkeurig de beweging wordt gezocht. Meer is mooier bij snelle beweging, maar zwaarder voor je GPU.</p>
+    <p class="sub">Kies hoe ver en hoe nauwkeurig SmoothFrames zoekt naar beweging.</p>
     <div id="g-motion"></div>
   </section>
   <section>
     <h2>Fouten en terugval</h2>
-    <p class="sub">Wat er gebeurt als een stuk beeld niet goed te voorspellen is: dan toont hij liever het originele frame dan een fout.</p>
+    <p class="sub">Stel in wanneer SmoothFrames terugvalt op de originele beelden.</p>
     <div id="g-fallback"></div>
   </section>
   <section>
@@ -32,8 +38,8 @@
   </section>
 
   <footer>
-    <button id="reset">Terug naar Gebalanceerd</button>
-    <span id="saved"></span>
+    <button id="reset" type="button">Terug naar Gebalanceerd</button>
+    <span id="saved" role="status"></span>
   </footer>
 </main>
 <script src="shared.js"></script>

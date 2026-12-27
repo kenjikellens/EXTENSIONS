@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="nl">
+<meta charset="utf-8">
+<title>SmoothFrames – WebGL-regressietest</title>
+<pre id="result">WebGL-test wordt uitgevoerd…</pre>
+<script src="../smoothframes/shared.js"></script>
+<script src="../smoothframes/ShaderRegistry.js"></script>
+<script src="../smoothframes/RenderTargetPool.js"></script>
+<script src="../smoothframes/MotionEstimator.js"></script>
+<script src="../smoothframes/FrameSynthesizer.js"></script>
+<script src="../smoothframes/engine.js"></script>
+<script>
+  'use strict';
+
+  const size = 32;
+
+  function uploadSolid(gl, texture, color) {
+    const data = new Uint8Array(size * size * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(color, i);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  }
+
+  function test(forcePacked) {
+    const canvas = document.createElement('canvas');
+    if (forcePacked) {
+      const getContext = canvas.getContext.bind(canvas);
+      canvas.getContext = (...args) => {
+        const gl = getContext(...args);
+        if (gl) {
+          const getExtension = gl.getExtension.bind(gl);
+          gl.getExtension = (name) => name === 'EXT_color_buffer_float' ? null : getExtension(name);
+        }
+        return gl;
+      };
+    }
+
+    const engine = new SFEngine(canvas);
+    const { gl, pool } = engine;
+    try {
+      engine.setup(size, size, 16);
+      engine.setCanvasSize(size, size);
+      gl.bindVertexArray(engine.vao);
+      if (!pool.hasFloat) {
+        for (const { tex } of engine.res.flowFinal) {
+          uploadSolid(gl, tex, [128, 0, 128, 0]);
+        }
+      }
+
+      const prev = [0, 255, 0, 255];
+      const cur = [255, 0, 0, 255];
+      uploadSolid(gl, engine.res.video[0], prev);
+      uploadSolid(gl, engine.res.video[1], cur);
+      const params = { ...SF.toEngineParams(SF.PRESETS.balanced), fbLo: 0.6, fbHi: 0.8, cutThr: 0 };
+      const cases = [
+        { name: 'zichtbaar in huidig beeld', mask: [255, 0, 255, 255], expected: cur, params },
+        { name: 'zichtbaar in vorig beeld', mask: [0, 255, 255, 255], expected: prev, params },
+        {
+          name: 'terugval bij hoog kleurcontrast',
+          mask: [255, 255, 255, 255],
+          expected: cur,
+          params: { ...params, fbLo: 0.05, fbHi: 0.16 },
+        },
+      ];
+      const pixel = new Uint8Array(4);
+      for (const { name, mask, expected, params } of cases) {
+        uploadSolid(gl, engine.res.occMask.tex, mask);
+        engine.synthesizer.render(0, 1, 0.5, size, size, params);
+        gl.readPixels(size / 2, size / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        if (gl.getError() !== gl.NO_ERROR || pixel.some((value, i) => value !== expected[i])) {
+          throw new Error(`${name} (verwacht ${expected}, kreeg ${pixel})`);
+        }
+      }
+      return pool.hasFloat ? 'float' : 'packed';
+    } finally {
+      engine.destroy();
+    }
+  }
+
+  const result = document.getElementById('result');
+  try {
+    const formats = new Set([test(false), test(true)]);
+    result.textContent = `OK: zichtbaarheid en terugval (${[...formats].join(', ')})`;
+  } catch (error) {
+    result.textContent = `FOUT: ${error.message}`;
+  }
+</script>
+</html>

@@ -20,26 +20,34 @@
     fbHi: 0.16,         // vanaf deze matchfout is het volledig het originele frame
     fbBlend: 0.35,      // terugval: 0 = frame herhalen, 1 = beide frames mengen
     cutThr: 0.10,       // scènewissel-drempel (0 = uit)
+    flowResolution: 'auto',
     maxCanvas: 2560,    // max. breedte van het getekende beeld in px
   };
 
   const PRESETS = {
     fast: {
       ...BASE, maxMotion: 192, midRange: 24, fineRange: 6, blockSize: 32,
-      bidir: false, temporal: false, lookahead: false, maxCanvas: 1920,
+      bidir: false, temporal: false, lookahead: false, flowResolution: 'half', maxCanvas: 1920,
     },
     balanced: { ...BASE },
     max: {
       ...BASE, maxMotion: 768, midRange: 128, fineRange: 32, blockSize: 8,
-      fbLo: 0.05, fbHi: 0.16, maxCanvas: 3840,
+      flowResolution: 'full', maxCanvas: 3840,
     },
+  };
+
+  const PROFILE_LABELS = {
+    fast: 'Snel',
+    balanced: 'Gebalanceerd',
+    max: 'Maximaal',
+    custom: 'Eigen profiel',
   };
 
   const DEFAULTS = {
     enabled: true,
     mode: 'auto',         // '2' | '3' | '4' | 'auto'
     preset: 'balanced',   // 'fast' | 'balanced' | 'max' | 'custom'
-    adv: { ...BASE },     // waarden die gelden bij preset 'custom'
+    adv: null,           // opgeslagen eigen profiel
     showBadge: true,
     disabledHosts: [],
   };
@@ -50,7 +58,12 @@
    */
   function effective(s) {
     if (s.preset === 'custom') return { ...BASE, ...(s.adv || {}) };
-    return PRESETS[s.preset] || PRESETS.balanced;
+    return Object.hasOwn(PRESETS, s.preset) ? PRESETS[s.preset] : PRESETS.balanced;
+  }
+
+  function settingsForPreset(s, preset) {
+    if (preset === 'custom' && !s.adv) return { preset, adv: { ...effective(s) } };
+    return { preset };
   }
 
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -68,6 +81,7 @@
       Rm4: clamp(Math.round(e.midRange / 8), 2, 12),
       Rf: clamp(Math.round(e.fineRange / 2), 1, 16),
       blockSize: [8, 16, 32].includes(+e.blockSize) ? +e.blockSize : 16,
+      flowResolution: ['half', 'full'].includes(e.flowResolution) ? e.flowResolution : 'auto',
       bidir: !!e.bidir,
       temporal: !!e.temporal,
       lookahead: e.lookahead !== false,
@@ -79,5 +93,7 @@
     };
   }
 
-  (typeof self !== 'undefined' ? self : window).SF = { BASE, PRESETS, DEFAULTS, effective, toEngineParams };
+  (typeof self !== 'undefined' ? self : window).SF = {
+    BASE, PRESETS, PROFILE_LABELS, DEFAULTS, effective, settingsForPreset, toEngineParams,
+  };
 })();

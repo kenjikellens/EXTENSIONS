@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SmoothFrames – video-interpolatie",
-  "version": "2.0.4",
+  "version": "2.3.2",
   "description": "Maakt video's vloeiender met realtime bewegingsinterpolatie (2x/3x/4x frames) op YouTube en andere sites. Geen AI, volledig lokaal.",
   "permissions": [
     "storage",

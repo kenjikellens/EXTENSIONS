@@ -77,6 +77,7 @@
         uParentScale: 2,
         uLookScale: 2,
         uLambda: opts.lambda,
+        uCutThr: opts.cutThr ?? 0,
       }, [curTex, prevTex, parentTex, tempTex, r.mv8Look.tex, r.cut.tex]);
 
       this._pass('mvReg', regTarget, {
@@ -170,41 +171,48 @@
 
         this._refineLevel(r.l2[c].tex, r.l2[q].tex, r.mv4R.tex, r.mvF[d][tempIdx].tex, r.mvFRaw, r.mvF[d][curIdx], {
           size: [r.w2, r.h2], parentSize: [r.m4w, r.m4h], tempSize: [r.mfw, r.mfh],
-          block: r.bf, range: params.Rf, stride: r.bf >= 8 ? 2 : 1,
+          block: r.bf, range: params.Rf, stride: r.bf > 8 ? 2 : 1,
           parentPacked: 1, temporal: useTemporal && params.temporal ? 1 : 0, extraReg: true,
-          lambda: lam * 0.7, regLambda: regLam * 0.85,
+          lambda: lam * 0.7, regLambda: regLam * 0.85, cutThr: params.cutThr,
         });
 
+        const upScale = r.fullRes ? 2 : 1;
+        const lkCur = r.fullRes ? r.video[c] : r.l2[c].tex;
+        const lkPrev = r.fullRes ? r.video[q] : r.l2[q].tex;
+
         this._pass('flowUpsample', r.flowDense[d], {
-          uCur: 0, uMV: 1, uSize: [r.w2, r.h2], uMVSize: [r.mfw, r.mfh], uBlock: r.bf,
-        }, [r.l2[c].tex, r.mvF[d][curIdx].tex]);
+          uColor: 0, uMV: 1, uSize: [r.fw, r.fh], uMVSize: [r.mfw, r.mfh],
+          uBlock: r.bf * upScale, uUpScale: upScale,
+        }, [r.video[c], r.mvF[d][curIdx].tex]);
 
         this._pass('lkRefine', r.flowLK[d], {
-          uCur: 0, uPrev: 1, uFlow: 2, uSize: [r.w2, r.h2],
-        }, [r.l2[c].tex, r.l2[q].tex, r.flowDense[d].tex]);
+          uCur: 0, uPrev: 1, uFlow: 2, uSize: [r.fw, r.fh], uSrcIsRgb: r.fullRes ? 1 : 0,
+        }, [lkCur, lkPrev, r.flowDense[d].tex]);
 
         this._pass('flowMedian', r.flowFinal[d], {
-          uCur: 0, uFlow: 1, uSize: [r.w2, r.h2],
-        }, [r.l2[c].tex, r.flowLK[d].tex]);
+          uColor: 0, uFlow: 1, uSize: [r.fw, r.fh], uStep: 1,
+        }, [r.video[c], r.flowLK[d].tex]);
 
         this._pass('flowSmooth', r.flowLK[d], {
-          uCur: 0, uFlow: 1, uSize: [r.w2, r.h2], uStep: 2,
-        }, [r.l2[c].tex, r.flowFinal[d].tex]);
+          uColor: 0, uFlow: 1, uSize: [r.fw, r.fh], uStep: 2,
+        }, [r.video[c], r.flowFinal[d].tex]);
 
         this._pass('flowSmooth', r.flowFinal[d], {
-          uCur: 0, uFlow: 1, uSize: [r.w2, r.h2], uStep: 1,
-        }, [r.l2[c].tex, r.flowLK[d].tex]);
+          uColor: 0, uFlow: 1, uSize: [r.fw, r.fh], uStep: 1,
+        }, [r.video[c], r.flowLK[d].tex]);
       }
 
       if (params.bidir) {
         this._pass('occlusion', r.occMask, {
-          uFlowF: 0, uFlowB: 1, uSize: [r.w2, r.h2],
+          uFlowF: 0, uFlowB: 1, uSize: [r.fw, r.fh],
+          uOccThr: r.fullRes ? 2.0 : 1.2, uOccSpan: r.fullRes ? 8.0 : 5.0,
         }, [r.flowFinal[0].tex, r.flowFinal[1].tex]);
       }
 
       this._pass('cut', r.cut, {
-        uCur: 0, uPrev: 1, uMV: 2, uSize: [r.w8, r.h8], uMVSize: [r.m8w, r.m8h], uBlock: 4,
-      }, [r.l8[curIdx].tex, r.l8[prevIdx].tex, r.mv8R[0].tex]);
+        uCur: 0, uPrev: 1, uMV: 2, uCurRgb: 3, uPrevRgb: 4,
+        uSize: [r.w8, r.h8], uMVSize: [r.m8w, r.m8h], uBlock: 4,
+      }, [r.l8[curIdx].tex, r.l8[prevIdx].tex, r.mv8R[0].tex, r.video[curIdx], r.video[prevIdx]]);
 
       this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
     }

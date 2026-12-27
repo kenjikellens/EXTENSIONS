@@ -18,7 +18,7 @@
 
     /**
      * Synthesizes and draws the interpolated frame between prevIdx and curIdx at timestamp alpha.
-     * Uses dense subpixel flow fields, occlusion masks, and artifact-free fallback blending.
+     * Uses dense subpixel flow fields and uses original pixels where the match is unreliable.
      */
     render(prevIdx, curIdx, alpha, canvasW, canvasH, params) {
       const gl = this.gl;
@@ -47,7 +47,8 @@
         uPrev: 0, uCur: 1, uFlowF: 2, uFlowB: 3, uOcc: 4, uCut: 5,
         uVideoSize: [r.vw, r.vh],
         uCanvasSize: [canvasW, canvasH],
-        uFlowSize: [r.w2, r.h2],
+        uFlowSize: [r.fw, r.fh],
+        uFlowDiv: r.flowDiv,
         uAlpha: alpha,
         uFbLo: params.fbLo,
         uFbHi: params.fbHi,

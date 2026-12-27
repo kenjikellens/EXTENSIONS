@@ -7,7 +7,7 @@
   'use strict';
 
   const DEFAULT_PARAMS = {
-    Rc: 8, Rm16: 2, Rm8: 4, Rm4: 4, Rf: 4, blockSize: 16, bidir: true, temporal: true,
+    Rc: 8, Rm16: 2, Rm8: 4, Rm4: 4, Rf: 4, blockSize: 16, flowResolution: 'auto', bidir: true, temporal: true,
     lookahead: true, smooth: 1.2, fbLo: 0.08, fbHi: 0.25, fbBlend: 0.20, cutThr: 0.10,
   };
 
@@ -29,9 +29,6 @@
       if (!gl) throw new Error('WebGL2 is niet beschikbaar');
       this.gl = gl;
       this.canvas = canvas;
-      this.lost = false;
-      canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true; });
-
       this.pool = new SFRenderTargetPool(gl);
       this.shaders = new SFShaderRegistry(gl, this.pool.hasFloat);
       this.estimator = new SFMotionEstimator(gl, this.shaders, this.pool);
@@ -39,11 +36,7 @@
       this.vao = gl.createVertexArray();
 
       this.params = { ...DEFAULT_PARAMS };
-      this.head = 0;
-      this.filled = 0;
-      this.prevIdx = 0;
-      this.curIdx = 0;
-      this.holding = true;
+      this.reset();
 
       gl.disable(gl.BLEND);
       gl.disable(gl.DEPTH_TEST);
@@ -62,15 +55,23 @@
      * Merges provided overrides with engine defaults.
      */
     setParams(p) {
-      this.params = { ...DEFAULT_PARAMS, ...p };
+      const next = { ...DEFAULT_PARAMS, ...p };
+      if (next.lookahead !== this.params.lookahead || next.bidir !== this.params.bidir) {
+        this.reset();
+      }
+      this.params = next;
     }
 
     /**
      * Allocates GPU buffers for the given video dimensions and block granularity and resets ring-buffer indices.
      * Clears any prior frame history so the next push starts cleanly.
      */
-    setup(vw, vh, blockSize) {
-      this.pool.allocate(vw, vh, blockSize);
+    setup(vw, vh, blockSize, flowResolution = 'auto') {
+      this.pool.allocate(vw, vh, blockSize, flowResolution);
+      this.reset();
+    }
+
+    reset() {
       this.head = 0;
       this.filled = 0;
       this.prevIdx = 0;
@@ -89,21 +90,17 @@
 
     /**
      * Uploads a new video frame into the 3-frame ring buffer and estimates dense subpixel optical flow.
-     * Keep continuous=true to advance the ring buffer without resetting on single dropped frames, while temporalHint=false disables stale temporal candidates.
+     * A discontinuity starts a fresh interval and invalidates the old motion vectors.
      */
-    push(video, continuous = true, temporalHint = true) {
+    push(video, continuous = true) {
       const gl = this.gl;
       const P = this.params;
       gl.bindVertexArray(this.vao);
 
       if (!continuous || this.filled === 0) {
-        this.head = 0;
+        this.reset();
         this.filled = 1;
-        this.prevIdx = 0;
-        this.curIdx = 0;
-        this.holding = true;
         this.estimator.uploadAndBuildPyramid(0, video);
-        this.estimator.estimatePair(0, 0, 0, false, P, false);
         return false;
       }
 
@@ -111,13 +108,9 @@
       this.filled = Math.min(this.filled + 1, 3);
       this.estimator.uploadAndBuildPyramid(this.head, video);
 
+      const temporalHint = !this.holding && P.temporal;
       if (P.lookahead) {
-        if (this.filled < 3) {
-          this.prevIdx = 0;
-          this.curIdx = 0;
-          this.holding = true;
-          return false;
-        }
+        if (this.filled < 3) return false;
         const f0 = (this.head + 1) % 3;
         const f1 = (this.head + 2) % 3;
         const f2 = this.head;
@@ -125,7 +118,7 @@
         this.curIdx = f1;
         this.holding = false;
         this.estimator.estimateLookahead(f1, f2, P);
-        this.estimator.estimatePair(f1, f0, f0, temporalHint, P, temporalHint);
+        this.estimator.estimatePair(f1, f0, f0, true, P, temporalHint);
         return true;
       }
 

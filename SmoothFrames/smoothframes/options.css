@@ -17,5 +17,7 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: #3b82f6; }
 footer { margin-top: 28px; display: flex; align-items: center; gap: 14px; }
 button { background: #2c2c36; color: #eee; border: 1px solid #44444f; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; }
 button:hover { background: #363642; }
+button:disabled, input:disabled, select:disabled { opacity: .65; }
+button:disabled { cursor: default; }
 #saved { color: #6ee7a0; font-size: 12px; opacity: 0; transition: opacity .3s; }
 #saved.on { opacity: 1; }

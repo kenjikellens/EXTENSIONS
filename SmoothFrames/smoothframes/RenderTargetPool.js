@@ -62,7 +62,7 @@
      * Allocates all 3-frame ring buffers, 5-level luma/gradient pyramids, and dense subpixel flow targets.
      * Releases any prior GPU allocations before recreating resources for the new video dimensions.
      */
-    allocate(vw, vh, blockSize) {
+    allocate(vw, vh, blockSize, flowResolution = 'auto') {
       const gl = this.gl;
       this.free();
       const bs = [8, 16, 32].includes(blockSize) ? blockSize : 16;
@@ -80,6 +80,14 @@
       const m4w = Math.ceil(w4 / 4), m4h = Math.ceil(h4 / 4);
       const mfw = Math.ceil(w2 / bf), mfh = Math.ceil(h2 / bf);
 
+      const within4K = vw * vh <= 3840 * 2160;
+      const fullByDefault = vw <= 1280 || (bs === 8 && vw <= 2560);
+      const fullRes = within4K && (flowResolution === 'full' ||
+        (flowResolution === 'auto' && fullByDefault));
+      const fw = fullRes ? vw : w2;
+      const fh = fullRes ? vh : h2;
+      const flowDiv = fullRes ? 1 : 2;
+
       const flowFmt = this.hasFloat ? gl.RGBA16F : gl.RGBA8;
       const allTargets = [];
       const T = (w, h, fmt = gl.RGBA8, linear = false, withDepth = false) => {
@@ -91,7 +99,7 @@
       const slots = (fn) => [fn(), fn(), fn()];
 
       this.res = {
-        vw, vh, bs, bf,
+        vw, vh, bs, bf, flowResolution, fullRes, fw, fh, flowDiv,
         w2, h2, w4, h4, w8, h8, w16, h16, w32, h32,
         m32w, m32h, m16w, m16h, m8w, m8h, m4w, m4h, mfw, mfh,
         allTargets,
@@ -114,10 +122,10 @@
           slots(() => T(mfw, mfh, flowFmt)),
           slots(() => T(mfw, mfh, flowFmt)),
         ],
-        flowDense: [T(w2, h2, flowFmt), T(w2, h2, flowFmt)],
-        flowLK: [T(w2, h2, flowFmt), T(w2, h2, flowFmt)],
-        flowFinal: [T(w2, h2, flowFmt), T(w2, h2, flowFmt)],
-        occMask: T(w2, h2, gl.RGBA8),
+        flowDense: [T(fw, fh, flowFmt), T(fw, fh, flowFmt)],
+        flowLK: [T(fw, fh, flowFmt), T(fw, fh, flowFmt)],
+        flowFinal: [T(fw, fh, flowFmt), T(fw, fh, flowFmt)],
+        occMask: T(fw, fh, gl.RGBA8),
         cut: T(1, 1, gl.RGBA8),
       };
       gl.bindTexture(gl.TEXTURE_2D, null);

@@ -115,7 +115,7 @@ export class HumanInferenceEngine {
         iris: {
           enabled: true,
           modelPath: 'iris.json',
-          scale: 2.0,
+          scale: 2.3,
         },
         description: {
           enabled: true,

@@ -4,12 +4,16 @@
 export class IrisEyeRenderer {
   /**
    * Draws all normalized iris masks onto a 2D canvas context mapped inside contentRect.
-   * Respects eyelid clip polygons and configures alpha opacity per eye.
+   * Respects eyelid clip polygons, global opacity, and border transparency fade options.
    */
-  static drawIrisMasks(ctx, masks, contentRect, maskOpacity = 1) {
+  static drawIrisMasks(ctx, masks, contentRect, options = 1) {
     if (!ctx || !Array.isArray(masks) || !masks.length) return;
+    const config = typeof options === 'number'
+      ? { maskOpacity: options, borderFade: 0.35 }
+      : { maskOpacity: options?.maskOpacity ?? 1, borderFade: options?.borderFade ?? 0.35 };
+
     ctx.save();
-    ctx.globalAlpha = maskOpacity;
+    ctx.globalAlpha = config.maskOpacity;
 
     for (const mask of masks) {
       const mapped = mask.toRenderRectPixels(contentRect);
@@ -25,7 +29,15 @@ export class IrisEyeRenderer {
         ctx.closePath();
         ctx.clip();
       }
-      IrisEyeRenderer.drawSingleContactIris(ctx, mapped.cx, mapped.cy, mapped.rx, mapped.ry, mapped.rotationRad);
+      IrisEyeRenderer.drawSingleContactIris(
+        ctx,
+        mapped.cx,
+        mapped.cy,
+        mapped.rx,
+        mapped.ry,
+        mapped.rotationRad,
+        config.borderFade,
+      );
       ctx.restore();
     }
 
@@ -33,10 +45,10 @@ export class IrisEyeRenderer {
   }
 
   /**
-   * Paints one oriented elliptical black contact lens with radial pupil depth, soft rim fade, and specular catchlight.
-   * Rotates to head tilt angle and scales axes so perspective-foreshortened irises match turned faces cleanly.
+   * Paints one oriented elliptical black contact lens with radial pupil depth, border transparency fade, and catchlight.
+   * Smoothly feathers the outer edge into sclera transparency when borderFade > 0.
    */
-  static drawSingleContactIris(ctx, cx, cy, rx, ry, rotationRad = 0) {
+  static drawSingleContactIris(ctx, cx, cy, rx, ry, rotationRad = 0, borderFade = 0.35) {
     const outerR = Math.max(rx, ry);
     if (outerR <= 0) return;
 
@@ -47,12 +59,21 @@ export class IrisEyeRenderer {
     }
     ctx.scale(rx / outerR, ry / outerR);
 
+    const fadeRatio = Math.min(0.85, Math.max(0, Number(borderFade) || 0));
     const irisGradient = ctx.createRadialGradient(0, 0, outerR * 0.08, 0, 0, outerR);
     irisGradient.addColorStop(0, '#030305');
-    irisGradient.addColorStop(0.42, '#07080b');
-    irisGradient.addColorStop(0.80, '#0d0f14');
-    irisGradient.addColorStop(0.94, 'rgba(13, 15, 20, 0.88)');
-    irisGradient.addColorStop(1, 'rgba(16, 18, 24, 0.22)');
+    if (fadeRatio <= 0.02) {
+      irisGradient.addColorStop(0.45, '#07080b');
+      irisGradient.addColorStop(0.85, '#0d0f14');
+      irisGradient.addColorStop(1, '#101218');
+    } else {
+      const solidEdge = Math.max(0.18, 1 - fadeRatio * 0.85);
+      const midFade = (solidEdge + 1) * 0.5;
+      irisGradient.addColorStop(Math.min(0.42, solidEdge * 0.55), '#07080b');
+      irisGradient.addColorStop(solidEdge, '#0c0e13');
+      irisGradient.addColorStop(midFade, 'rgba(12, 14, 20, 0.52)');
+      irisGradient.addColorStop(1, 'rgba(14, 16, 22, 0)');
+    }
 
     ctx.fillStyle = irisGradient;
     ctx.beginPath();

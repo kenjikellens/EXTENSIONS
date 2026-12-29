@@ -5,7 +5,7 @@ export class IrisMaskGeometry {
   static MIN_RADIUS_RATIO = 0.002;
   static DEFAULT_IRIS_SCALE = 1.08;
   static MIN_EYE_OPENNESS = 0.11;
-  static MAX_VERTICAL_PAD_RATIO = 0.18;
+  static DEFAULT_EYELID_MARGIN = 0.0;
 
   /**
    * Creates an IrisMaskGeometry value object with normalized center, radii, head tilt rotation, and eyelid clip polygon.
@@ -22,13 +22,18 @@ export class IrisMaskGeometry {
 
   /**
    * Extracts left and right IrisMaskGeometry instances from a Human FaceResult annotation set.
-   * Handles head tilt, perspective foreshortening on profile yaw, and skips occluded far eyes.
+   * Keeps iris roundness independent of eyelid closedness while handling head tilt and yaw perspective.
    */
   static fromFaceResult(
     face,
     frameWidth,
     frameHeight,
-    { irisScale = IrisMaskGeometry.DEFAULT_IRIS_SCALE, clipToEyelids = true } = {},
+    {
+      irisScale = IrisMaskGeometry.DEFAULT_IRIS_SCALE,
+      irisRoundness = 1.0,
+      clipToEyelids = true,
+      eyelidMargin = IrisMaskGeometry.DEFAULT_EYELID_MARGIN,
+    } = {},
   ) {
     if (!face?.annotations || !frameWidth || !frameHeight) return [];
     const { annotations } = face;
@@ -68,15 +73,15 @@ export class IrisMaskGeometry {
           spec.lower,
           frameWidth,
           frameHeight,
-          { irisScale, clipToEyelids, yawScale, precomputedPose: spec.pose },
+          { irisScale, irisRoundness, clipToEyelids, eyelidMargin, yawScale, precomputedPose: spec.pose },
         );
       })
       .filter(Boolean);
   }
 
   /**
-   * Builds one oriented IrisMaskGeometry from iris landmarks and eyelid contours with adaptive blink clamping.
-   * Returns null when eye contours show the eyelid is shut or when required iris landmarks are degenerate.
+   * Builds one oriented IrisMaskGeometry where circle radius follows general iris roundness independent of eye closedness.
+   * Uses the eyelid polygon solely to clip behind upper and lower eyelids according to eyelidMargin.
    */
   static fromEyeAnnotations(
     irisPoints,
@@ -84,7 +89,14 @@ export class IrisMaskGeometry {
     lowerLidPoints,
     frameWidth,
     frameHeight,
-    { irisScale = IrisMaskGeometry.DEFAULT_IRIS_SCALE, clipToEyelids = true, yawScale = 1.0, precomputedPose = null } = {},
+    {
+      irisScale = IrisMaskGeometry.DEFAULT_IRIS_SCALE,
+      irisRoundness = 1.0,
+      clipToEyelids = true,
+      eyelidMargin = IrisMaskGeometry.DEFAULT_EYELID_MARGIN,
+      yawScale = 1.0,
+      precomputedPose = null,
+    } = {},
   ) {
     if (!Array.isArray(irisPoints) || irisPoints.length < 5) return null;
     const [center, left, top, right, bottom] = irisPoints;
@@ -97,31 +109,28 @@ export class IrisMaskGeometry {
 
     const rawRadiusX = Math.hypot(right[0] - left[0], right[1] - left[1]) * 0.5 * irisScale;
     const rawRadiusY = Math.hypot(bottom[0] - top[0], bottom[1] - top[1]) * 0.5 * irisScale;
-    const baseRadius = Math.max(rawRadiusX, rawRadiusY);
+    const baseCircleR = Math.max(rawRadiusX, rawRadiusY);
+    const roundFactor = Math.min(1.0, Math.max(0.5, Number(irisRoundness) || 1.0));
 
-    let radiusUPx = baseRadius;
-    let radiusVPx = baseRadius;
+    let radiusUPx = baseCircleR * (roundFactor + (1 - roundFactor) * 0.85);
+    let radiusVPx = baseCircleR;
     let centerX = center[0];
     let centerY = center[1];
     let rotationRad = pose?.rotationRad ?? 0;
 
-    let adaptivePadRatio = IrisMaskGeometry.MAX_VERTICAL_PAD_RATIO;
     if (pose) {
-      const opennessRatio = pose.opennessRatio;
-      const tOpen = Math.min(1, Math.max(0, (opennessRatio - 0.16) / 0.14));
-      adaptivePadRatio = IrisMaskGeometry.MAX_VERTICAL_PAD_RATIO * tOpen;
-
       const clampedCenter = IrisMaskGeometry.clampCenterInEyeSpace(center, pose);
       centerX = clampedCenter[0];
       centerY = clampedCenter[1];
 
-      const maxSensibleR = pose.eyeW * 0.34 * irisScale;
-      const minSensibleV = Math.max(pose.eyeH * 0.28, pose.eyeW * 0.14) * irisScale;
-      radiusVPx = Math.min(maxSensibleR, Math.max(minSensibleV, baseRadius));
+      const maxSensibleR = pose.eyeW * 0.42 * irisScale;
+      const minSensibleR = pose.eyeW * 0.14 * irisScale;
+      const clampedCircleR = Math.min(maxSensibleR, Math.max(minSensibleR, baseCircleR));
 
-      const minSensibleU = Math.max(pose.eyeH * 0.22, pose.eyeW * 0.12) * irisScale;
-      const perspectiveTargetU = Math.min(radiusVPx, Math.max(rawRadiusX, radiusVPx * yawScale));
-      radiusUPx = Math.min(maxSensibleR, Math.max(minSensibleU, perspectiveTargetU));
+      radiusVPx = clampedCircleR * roundFactor + Math.min(maxSensibleR, Math.max(minSensibleR, rawRadiusY)) * (1 - roundFactor);
+      const naturalRoundU = clampedCircleR * yawScale;
+      const ovalTargetU = Math.min(radiusVPx, Math.max(rawRadiusX, radiusVPx * yawScale));
+      radiusUPx = naturalRoundU * roundFactor + ovalTargetU * (1 - roundFactor);
     }
 
     const eyelidPolygon = clipToEyelids
@@ -130,7 +139,7 @@ export class IrisMaskGeometry {
           lowerLidPoints,
           frameWidth,
           frameHeight,
-          adaptivePadRatio,
+          eyelidMargin,
           rotationRad,
         )
       : [];
@@ -257,13 +266,13 @@ export class IrisMaskGeometry {
 
     let paddedUpper = upper;
     let paddedLower = lower;
-    if (verticalPadRatio > 0) {
+    if (verticalPadRatio !== 0) {
       const cos = Math.cos(rotationRad);
       const sin = Math.sin(rotationRad);
       const vUpper = upper.map(([x, y]) => -x * sin + y * cos);
       const vLower = lower.map(([x, y]) => -x * sin + y * cos);
       const allV = [...vUpper, ...vLower];
-      const padPx = Math.max(0, (Math.max(...allV) - Math.min(...allV)) * verticalPadRatio);
+      const padPx = (Math.max(...allV) - Math.min(...allV)) * verticalPadRatio;
       const upperAvg = vUpper.reduce((sum, v) => sum + v, 0) / vUpper.length;
       const lowerAvg = vLower.reduce((sum, v) => sum + v, 0) / vLower.length;
       const upperSign = upperAvg <= lowerAvg ? -1 : 1;

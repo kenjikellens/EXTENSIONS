@@ -72,7 +72,7 @@ test('IrisEyeRenderer draws soft black contact-lens gradient and corneal highlig
   assert.equal(ctx.fills.length, 3);
   assert.equal(ctx.gradients.length, 3);
   assert.ok(!ctx.gradients[0].some((s) => s.color === '#000000'));
-  assert.ok(ctx.gradients[0].some((s) => s.color.includes('rgba(')));
+  assert.ok(ctx.gradients[0].some((s) => s.color.endsWith(', 0)')));
   assert.ok(ctx.gradients[1].some((s) => s.color.includes('255, 255, 255')));
 
   const tiltedCtx = createMockCanvasContext();

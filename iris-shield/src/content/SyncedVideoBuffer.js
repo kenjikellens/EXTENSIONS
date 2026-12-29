@@ -85,10 +85,11 @@ export class SyncedVideoBuffer {
 
   /**
    * Renders the delayed frame matching (now - delayMs) and its interpolated iris masks onto the sibling canvas.
-   * Respects selective debug layers and optional mask hiding while calibrating dots on bare eyes.
+   * Respects border fade transparency, selective debug layers, and optional mask hiding.
    */
   renderDelayedFrame(now, delayMs, {
     maskOpacity = 1,
+    borderFade = 0.35,
     debugOverlay = false,
     debugShowBoxes = true,
     debugShowFaceMesh = true,
@@ -119,7 +120,7 @@ export class SyncedVideoBuffer {
 
     const { masks, debugFaces } = this.getMasksForTimestamp(entry.capturedAt);
     if (!(debugOverlay && debugHideMasks)) {
-      this.drawMasksOnFrame(masks, targetW, targetH, maskOpacity);
+      this.drawMasksOnFrame(masks, targetW, targetH, { maskOpacity, borderFade });
     }
     if (debugOverlay && debugFaces.length > 0) {
       DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
@@ -264,10 +265,10 @@ export class SyncedVideoBuffer {
 
   /**
    * Draws black contact-lens iris circles clipped to eyelid polygons directly onto the buffered video frame canvas.
-   * Delegates rendering to IrisEyeRenderer for consistent shading and zero spatial drift.
+   * Delegates opacity and border transparency fade rendering to IrisEyeRenderer.
    */
-  drawMasksOnFrame(masks, width, height, maskOpacity) {
-    IrisEyeRenderer.drawIrisMasks(this.context, masks, { x: 0, y: 0, width, height }, maskOpacity);
+  drawMasksOnFrame(masks, width, height, renderOptions) {
+    IrisEyeRenderer.drawIrisMasks(this.context, masks, { x: 0, y: 0, width, height }, renderOptions);
   }
 
   /**

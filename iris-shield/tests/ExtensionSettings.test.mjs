@@ -43,14 +43,21 @@ test('ExtensionSettings respects global toggle, clamps tuning fields, and comput
   assert.notEqual(settings.getAnalysisFingerprint(), fp1);
 
   const debugCfg = new ExtensionSettings({
-    debugPreset: 'irises',
+    irisRoundness: 0.9,
+    irisEdgeFade: 0.5,
+    eyelidMargin: -0.05,
+    minElementSizePx: 4,
     debugShowBoxes: false,
     debugShowFaceMesh: false,
     debugShowEyes: false,
     debugShowIrises: true,
     debugHideMasks: true,
   });
-  assert.equal(debugCfg.debugPreset, 'irises');
+  assert.equal(debugCfg.irisRoundness, 0.9);
+  assert.equal(debugCfg.irisEdgeFade, 0.5);
+  assert.equal(debugCfg.eyelidMargin, -0.05);
+  assert.equal(debugCfg.minElementSizePx, 8);
+  assert.equal(new ExtensionSettings({ minElementSizePx: 200 }).minElementSizePx, 128);
   assert.equal(debugCfg.debugShowBoxes, false);
   assert.equal(debugCfg.debugShowIrises, true);
   assert.equal(debugCfg.debugHideMasks, true);

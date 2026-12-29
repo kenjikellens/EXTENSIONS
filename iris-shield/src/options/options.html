@@ -74,10 +74,37 @@
         <div class="field">
           <div class="field-header">
             <label class="field-label" for="iris-scale">Irisgrootte schaal</label>
-            <output id="iris-scale-out" class="field-value" for="iris-scale">1.08x</output>
+            <output id="iris-scale-out" class="field-value" for="iris-scale">1.15x</output>
           </div>
           <input id="iris-scale" class="range-input" type="range" min="0.60" max="2.20" step="0.04">
-          <p class="field-hint">Vergroot of verklein de zwarte cirkel rond de iris en pupil.</p>
+          <p class="field-hint">Vergroot of verklein de lens op basis van algemene irisronding.</p>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="iris-roundness">Algemene ronding</label>
+            <output id="iris-roundness-out" class="field-value" for="iris-roundness">100%</output>
+          </div>
+          <input id="iris-roundness" class="range-input" type="range" min="50" max="100" step="5">
+          <p class="field-hint">Houdt de zwarte iris gelijkmatig rond (100%), onafhankelijk van hoe ver het oog gesloten is.</p>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="iris-edge-fade">Rand-fade transparantie</label>
+            <output id="iris-edge-fade-out" class="field-value" for="iris-edge-fade">35%</output>
+          </div>
+          <input id="iris-edge-fade" class="range-input" type="range" min="0" max="80" step="5">
+          <p class="field-hint">Laat de buitenrand van het zwart vloeiend transparant overvloeien in het oogwit.</p>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="eyelid-margin">Ooglid-opening marge (geslotenheid)</label>
+            <output id="eyelid-margin-out" class="field-value" for="eyelid-margin">0%</output>
+          </div>
+          <input id="eyelid-margin" class="range-input" type="range" min="-10" max="25" step="1">
+          <p class="field-hint">Regelt los van de ronding hoe strak het ooglid de lens afsnijdt (0% blijft netjes onder het ooglid).</p>
         </div>
 
         <div class="field">
@@ -175,7 +202,8 @@
             <label class="field-label" for="min-element-size">Minimale media-afmeting</label>
             <output id="min-element-size-out" class="field-value" for="min-element-size">48 px</output>
           </div>
-          <input id="min-element-size" class="range-input" type="range" min="24" max="160" step="8">
+          <input id="min-element-size" class="range-input" type="range" min="8" max="128" step="4">
+          <p class="field-hint">Slaat kleine iconen of avatars over (tot 128 px handig om profiel- en reactiefoto's te negeren).</p>
         </div>
 
         <div class="field">
@@ -198,18 +226,6 @@
           </span>
           <input id="debug-overlay" class="switch-input" type="checkbox" switch>
         </label>
-
-        <div class="debug-subtabs-wrap">
-          <span class="field-label">Snelle weergave (sub-tabs)</span>
-          <div id="debug-preset-tabs" class="debug-tablist" role="tablist" aria-label="Snelfilters voor diagnose-lagen">
-            <button type="button" role="tab" class="debug-tab" data-preset="all" aria-selected="true">Volledig</button>
-            <button type="button" role="tab" class="debug-tab" data-preset="eyes" aria-selected="false" tabindex="-1">Alleen ogen</button>
-            <button type="button" role="tab" class="debug-tab" data-preset="face" aria-selected="false" tabindex="-1">Alleen gezicht</button>
-            <button type="button" role="tab" class="debug-tab" data-preset="irises" aria-selected="false" tabindex="-1">Alleen pupillen</button>
-            <button type="button" role="tab" class="debug-tab" data-preset="detection" aria-selected="false" tabindex="-1">Detectie</button>
-          </div>
-          <p id="debug-preset-status" class="field-hint">Actief: Volledig (detectiesysteem + alle AI-punten).</p>
-        </div>
 
         <div class="debug-layers" aria-label="Individuele AI- en detectielagen">
           <label class="toggle-row" for="debug-show-boxes">

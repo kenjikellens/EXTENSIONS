@@ -47,7 +47,12 @@ export class FaceDebugSnapshot {
       irises: FaceDebugSnapshot.normalizeAnnotationKeys(annotations, ['leftEyeIris', 'rightEyeIris'], frameWidth, frameHeight),
       eyes: FaceDebugSnapshot.normalizeAnnotationKeys(
         annotations,
-        ['leftEyeUpper0', 'leftEyeLower0', 'leftEyeUpper1', 'leftEyeLower1', 'rightEyeUpper0', 'rightEyeLower0', 'rightEyeUpper1', 'rightEyeLower1'],
+        [
+          'leftEyeUpper0', 'leftEyeLower0', 'leftEyeUpper1', 'leftEyeLower1',
+          'leftEyeUpper2', 'leftEyeLower2', 'leftEyeLower3',
+          'rightEyeUpper0', 'rightEyeLower0', 'rightEyeUpper1', 'rightEyeLower1',
+          'rightEyeUpper2', 'rightEyeLower2', 'rightEyeLower3',
+        ],
         frameWidth,
         frameHeight,
       ),

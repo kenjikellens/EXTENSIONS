@@ -290,6 +290,7 @@ export class VideoMediaTarget extends MediaTarget {
         this.audioDelay.syncDelay(delayMs);
         const rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
           maskOpacity: settings.maskOpacity,
+          borderFade: settings.irisEdgeFade,
           debugOverlay: settings.debugOverlay,
           debugShowBoxes: settings.debugShowBoxes,
           debugShowFaceMesh: settings.debugShowFaceMesh,

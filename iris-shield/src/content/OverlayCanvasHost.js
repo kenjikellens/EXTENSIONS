@@ -128,6 +128,7 @@ export class OverlayCanvasHost {
     const settings = this.settingsProvider();
     const {
       maskOpacity = 1,
+      irisEdgeFade = 0.35,
       debugOverlay = false,
       debugShowBoxes = true,
       debugShowFaceMesh = true,
@@ -162,7 +163,7 @@ export class OverlayCanvasHost {
       );
 
       if (renderMasks.length > 0) {
-        this.drawTargetMasks(ctx, renderMasks, rect, contentRect, maskOpacity);
+        this.drawTargetMasks(ctx, renderMasks, rect, contentRect, { maskOpacity, borderFade: irisEdgeFade });
       }
       if (debugOverlay && target.debugFaces.length > 0) {
         this.drawDebugBoxes(ctx, target.debugFaces, rect, contentRect, {
@@ -177,15 +178,15 @@ export class OverlayCanvasHost {
 
   /**
    * Draws all iris masks belonging to one media element clipped to its viewport box and eyelid contours.
-   * Uses IrisEyeRenderer so live overlays render with realistic black contact-lens shading and specular gleam.
+   * Passes opacity and border transparency fade options cleanly to IrisEyeRenderer.
    */
-  drawTargetMasks(ctx, masks, rect, contentRect, maskOpacity) {
+  drawTargetMasks(ctx, masks, rect, contentRect, renderOptions) {
     if (!masks.length) return;
     ctx.save();
     ctx.beginPath();
     ctx.rect(rect.left, rect.top, rect.width, rect.height);
     ctx.clip();
-    IrisEyeRenderer.drawIrisMasks(ctx, masks, contentRect, maskOpacity);
+    IrisEyeRenderer.drawIrisMasks(ctx, masks, contentRect, renderOptions);
     ctx.restore();
   }
 

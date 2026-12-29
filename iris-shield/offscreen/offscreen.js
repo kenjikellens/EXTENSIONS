@@ -49,7 +49,10 @@ var ExtensionSettings = class _ExtensionSettings {
       minFemaleConfidence: _ExtensionSettings.DEFAULT_MIN_FEMALE_CONFIDENCE,
       faceDetectorConfidence: 0.25,
       irisScale: 1.15,
+      irisRoundness: 1,
+      irisEdgeFade: 0.35,
       clipToEyelids: true,
+      eyelidMargin: 0,
       maskOpacity: 1,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
@@ -62,7 +65,6 @@ var ExtensionSettings = class _ExtensionSettings {
       minElementSizePx: 48,
       backend: "auto",
       debugOverlay: false,
-      debugPreset: "all",
       debugShowBoxes: true,
       debugShowFaceMesh: true,
       debugShowEyes: true,
@@ -92,7 +94,10 @@ var ExtensionSettings = class _ExtensionSettings {
     this.minFemaleConfidence = _ExtensionSettings.clampNumber(state.minFemaleConfidence, 0.05, 0.95, defaults.minFemaleConfidence);
     this.faceDetectorConfidence = _ExtensionSettings.clampNumber(state.faceDetectorConfidence, 0.1, 0.9, defaults.faceDetectorConfidence);
     this.irisScale = _ExtensionSettings.clampNumber(state.irisScale, 0.6, 2.2, defaults.irisScale);
+    this.irisRoundness = _ExtensionSettings.clampNumber(state.irisRoundness, 0.5, 1, defaults.irisRoundness);
+    this.irisEdgeFade = _ExtensionSettings.clampNumber(state.irisEdgeFade, 0, 0.8, defaults.irisEdgeFade);
     this.clipToEyelids = Boolean(state.clipToEyelids);
+    this.eyelidMargin = _ExtensionSettings.clampNumber(state.eyelidMargin, -0.1, 0.25, defaults.eyelidMargin);
     this.maskOpacity = _ExtensionSettings.clampNumber(state.maskOpacity, 0.3, 1, defaults.maskOpacity);
     this.maxInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension)) ? Number(state.maxInferenceDimension) : defaults.maxInferenceDimension;
     this.videoInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.videoInferenceDimension)) ? Number(state.videoInferenceDimension) : defaults.videoInferenceDimension;
@@ -102,10 +107,9 @@ var ExtensionSettings = class _ExtensionSettings {
     this.motionCompensation = Boolean(state.motionCompensation);
     this.videoBufferSync = Boolean(state.videoBufferSync);
     this.videoBufferDelayMs = Math.round(_ExtensionSettings.clampNumber(state.videoBufferDelayMs, 80, 1e3, defaults.videoBufferDelayMs));
-    this.minElementSizePx = Math.round(_ExtensionSettings.clampNumber(state.minElementSizePx, 24, 160, defaults.minElementSizePx));
+    this.minElementSizePx = Math.round(_ExtensionSettings.clampNumber(state.minElementSizePx, 8, 128, defaults.minElementSizePx));
     this.backend = ["auto", "webgl", "cpu"].includes(state.backend) ? state.backend : "auto";
     this.debugOverlay = Boolean(state.debugOverlay);
-    this.debugPreset = ["all", "eyes", "face", "irises", "detection", "custom"].includes(state.debugPreset) ? state.debugPreset : "all";
     this.debugShowBoxes = Boolean(state.debugShowBoxes);
     this.debugShowFaceMesh = Boolean(state.debugShowFaceMesh);
     this.debugShowEyes = Boolean(state.debugShowEyes);
@@ -163,7 +167,9 @@ var ExtensionSettings = class _ExtensionSettings {
       this.minFemaleConfidence.toFixed(2),
       this.faceDetectorConfidence.toFixed(2),
       this.irisScale.toFixed(2),
+      this.irisRoundness.toFixed(2),
       this.clipToEyelids ? 1 : 0,
+      this.eyelidMargin.toFixed(2),
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0
@@ -181,7 +187,10 @@ var ExtensionSettings = class _ExtensionSettings {
       minFemaleConfidence: this.minFemaleConfidence,
       faceDetectorConfidence: this.faceDetectorConfidence,
       irisScale: this.irisScale,
+      irisRoundness: this.irisRoundness,
+      irisEdgeFade: this.irisEdgeFade,
       clipToEyelids: this.clipToEyelids,
+      eyelidMargin: this.eyelidMargin,
       maskOpacity: this.maskOpacity,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
@@ -194,7 +203,6 @@ var ExtensionSettings = class _ExtensionSettings {
       minElementSizePx: this.minElementSizePx,
       backend: this.backend,
       debugOverlay: this.debugOverlay,
-      debugPreset: this.debugPreset,
       debugShowBoxes: this.debugShowBoxes,
       debugShowFaceMesh: this.debugShowFaceMesh,
       debugShowEyes: this.debugShowEyes,
@@ -247,7 +255,7 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
   static MIN_RADIUS_RATIO = 2e-3;
   static DEFAULT_IRIS_SCALE = 1.08;
   static MIN_EYE_OPENNESS = 0.11;
-  static MAX_VERTICAL_PAD_RATIO = 0.18;
+  static DEFAULT_EYELID_MARGIN = 0;
   /**
    * Creates an IrisMaskGeometry value object with normalized center, radii, head tilt rotation, and eyelid clip polygon.
    * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
@@ -262,9 +270,14 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
   }
   /**
    * Extracts left and right IrisMaskGeometry instances from a Human FaceResult annotation set.
-   * Handles head tilt, perspective foreshortening on profile yaw, and skips occluded far eyes.
+   * Keeps iris roundness independent of eyelid closedness while handling head tilt and yaw perspective.
    */
-  static fromFaceResult(face4, frameWidth, frameHeight, { irisScale = _IrisMaskGeometry.DEFAULT_IRIS_SCALE, clipToEyelids = true } = {}) {
+  static fromFaceResult(face4, frameWidth, frameHeight, {
+    irisScale = _IrisMaskGeometry.DEFAULT_IRIS_SCALE,
+    irisRoundness = 1,
+    clipToEyelids = true,
+    eyelidMargin = _IrisMaskGeometry.DEFAULT_EYELID_MARGIN
+  } = {}) {
     if (!face4?.annotations || !frameWidth || !frameHeight) return [];
     const { annotations: annotations2 } = face4;
     const rawSpecs = [
@@ -297,15 +310,22 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
         spec.lower,
         frameWidth,
         frameHeight,
-        { irisScale, clipToEyelids, yawScale, precomputedPose: spec.pose }
+        { irisScale, irisRoundness, clipToEyelids, eyelidMargin, yawScale, precomputedPose: spec.pose }
       );
     }).filter(Boolean);
   }
   /**
-   * Builds one oriented IrisMaskGeometry from iris landmarks and eyelid contours with adaptive blink clamping.
-   * Returns null when eye contours show the eyelid is shut or when required iris landmarks are degenerate.
+   * Builds one oriented IrisMaskGeometry where circle radius follows general iris roundness independent of eye closedness.
+   * Uses the eyelid polygon solely to clip behind upper and lower eyelids according to eyelidMargin.
    */
-  static fromEyeAnnotations(irisPoints, upperLidPoints, lowerLidPoints, frameWidth, frameHeight, { irisScale = _IrisMaskGeometry.DEFAULT_IRIS_SCALE, clipToEyelids = true, yawScale = 1, precomputedPose = null } = {}) {
+  static fromEyeAnnotations(irisPoints, upperLidPoints, lowerLidPoints, frameWidth, frameHeight, {
+    irisScale = _IrisMaskGeometry.DEFAULT_IRIS_SCALE,
+    irisRoundness = 1,
+    clipToEyelids = true,
+    eyelidMargin = _IrisMaskGeometry.DEFAULT_EYELID_MARGIN,
+    yawScale = 1,
+    precomputedPose = null
+  } = {}) {
     if (!Array.isArray(irisPoints) || irisPoints.length < 5) return null;
     const [center, left, top, right, bottom] = irisPoints;
     if (!center || !left || !top || !right || !bottom) return null;
@@ -315,33 +335,31 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
     }
     const rawRadiusX = Math.hypot(right[0] - left[0], right[1] - left[1]) * 0.5 * irisScale;
     const rawRadiusY = Math.hypot(bottom[0] - top[0], bottom[1] - top[1]) * 0.5 * irisScale;
-    const baseRadius = Math.max(rawRadiusX, rawRadiusY);
-    let radiusUPx = baseRadius;
-    let radiusVPx = baseRadius;
+    const baseCircleR = Math.max(rawRadiusX, rawRadiusY);
+    const roundFactor = Math.min(1, Math.max(0.5, Number(irisRoundness) || 1));
+    let radiusUPx = baseCircleR * (roundFactor + (1 - roundFactor) * 0.85);
+    let radiusVPx = baseCircleR;
     let centerX = center[0];
     let centerY = center[1];
     let rotationRad = pose?.rotationRad ?? 0;
-    let adaptivePadRatio = _IrisMaskGeometry.MAX_VERTICAL_PAD_RATIO;
     if (pose) {
-      const opennessRatio = pose.opennessRatio;
-      const tOpen = Math.min(1, Math.max(0, (opennessRatio - 0.16) / 0.14));
-      adaptivePadRatio = _IrisMaskGeometry.MAX_VERTICAL_PAD_RATIO * tOpen;
       const clampedCenter = _IrisMaskGeometry.clampCenterInEyeSpace(center, pose);
       centerX = clampedCenter[0];
       centerY = clampedCenter[1];
-      const maxSensibleR = pose.eyeW * 0.34 * irisScale;
-      const minSensibleV = Math.max(pose.eyeH * 0.28, pose.eyeW * 0.14) * irisScale;
-      radiusVPx = Math.min(maxSensibleR, Math.max(minSensibleV, baseRadius));
-      const minSensibleU = Math.max(pose.eyeH * 0.22, pose.eyeW * 0.12) * irisScale;
-      const perspectiveTargetU = Math.min(radiusVPx, Math.max(rawRadiusX, radiusVPx * yawScale));
-      radiusUPx = Math.min(maxSensibleR, Math.max(minSensibleU, perspectiveTargetU));
+      const maxSensibleR = pose.eyeW * 0.42 * irisScale;
+      const minSensibleR = pose.eyeW * 0.14 * irisScale;
+      const clampedCircleR = Math.min(maxSensibleR, Math.max(minSensibleR, baseCircleR));
+      radiusVPx = clampedCircleR * roundFactor + Math.min(maxSensibleR, Math.max(minSensibleR, rawRadiusY)) * (1 - roundFactor);
+      const naturalRoundU = clampedCircleR * yawScale;
+      const ovalTargetU = Math.min(radiusVPx, Math.max(rawRadiusX, radiusVPx * yawScale));
+      radiusUPx = naturalRoundU * roundFactor + ovalTargetU * (1 - roundFactor);
     }
     const eyelidPolygon = clipToEyelids ? _IrisMaskGeometry.buildEyelidPolygon(
       upperLidPoints,
       lowerLidPoints,
       frameWidth,
       frameHeight,
-      adaptivePadRatio,
+      eyelidMargin,
       rotationRad
     ) : [];
     const rx2 = Math.max(_IrisMaskGeometry.MIN_RADIUS_RATIO, radiusUPx / frameWidth);
@@ -452,13 +470,13 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
     if (upper.length < 3 || lower.length < 3) return [];
     let paddedUpper = upper;
     let paddedLower = lower;
-    if (verticalPadRatio > 0) {
+    if (verticalPadRatio !== 0) {
       const cos = Math.cos(rotationRad);
       const sin = Math.sin(rotationRad);
       const vUpper = upper.map(([x, y8]) => -x * sin + y8 * cos);
       const vLower = lower.map(([x, y8]) => -x * sin + y8 * cos);
       const allV = [...vUpper, ...vLower];
-      const padPx = Math.max(0, (Math.max(...allV) - Math.min(...allV)) * verticalPadRatio);
+      const padPx = (Math.max(...allV) - Math.min(...allV)) * verticalPadRatio;
       const upperAvg = vUpper.reduce((sum, v8) => sum + v8, 0) / vUpper.length;
       const lowerAvg = vLower.reduce((sum, v8) => sum + v8, 0) / vLower.length;
       const upperSign = upperAvg <= lowerAvg ? -1 : 1;
@@ -549,7 +567,22 @@ var FaceDebugSnapshot = class _FaceDebugSnapshot {
       irises: _FaceDebugSnapshot.normalizeAnnotationKeys(annotations2, ["leftEyeIris", "rightEyeIris"], frameWidth, frameHeight),
       eyes: _FaceDebugSnapshot.normalizeAnnotationKeys(
         annotations2,
-        ["leftEyeUpper0", "leftEyeLower0", "leftEyeUpper1", "leftEyeLower1", "rightEyeUpper0", "rightEyeLower0", "rightEyeUpper1", "rightEyeLower1"],
+        [
+          "leftEyeUpper0",
+          "leftEyeLower0",
+          "leftEyeUpper1",
+          "leftEyeLower1",
+          "leftEyeUpper2",
+          "leftEyeLower2",
+          "leftEyeLower3",
+          "rightEyeUpper0",
+          "rightEyeLower0",
+          "rightEyeUpper1",
+          "rightEyeLower1",
+          "rightEyeUpper2",
+          "rightEyeLower2",
+          "rightEyeLower3"
+        ],
         frameWidth,
         frameHeight
       ),
@@ -47311,7 +47344,7 @@ var HumanInferenceEngine = class _HumanInferenceEngine {
         iris: {
           enabled: true,
           modelPath: "iris.json",
-          scale: 2
+          scale: 2.3
         },
         description: {
           enabled: true,
@@ -47557,7 +47590,9 @@ var OffscreenAnalyzer = class {
     faceDetectorConfidence,
     maskMode,
     irisScale,
+    irisRoundness,
     clipToEyelids,
+    eyelidMargin,
     maxInferenceDimension,
     backend,
     debugOverlay
@@ -47594,7 +47629,7 @@ var OffscreenAnalyzer = class {
     const filter = new FemaleFaceFilter(minFemaleConfidence, maskMode);
     const matchingFaces = filter.filterFaces(allFaces);
     const masks = matchingFaces.flatMap(
-      (face4) => IrisMaskGeometry.fromFaceResult(face4, width, height, { irisScale, clipToEyelids })
+      (face4) => IrisMaskGeometry.fromFaceResult(face4, width, height, { irisScale, irisRoundness, clipToEyelids, eyelidMargin })
     ).map((geometry) => geometry.toPlainObject());
     const debugFaces = debugOverlay ? allFaces.map((face4) => this.buildDebugFaceRecord(face4, width, height, filter.isTargetFace(face4))) : [];
     await this.reportStatus({

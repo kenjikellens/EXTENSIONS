@@ -57,6 +57,11 @@ test('IrisMaskGeometry skips shut eyes, hugs half-closed lids, tilts on roll, an
   const halfMasks = IrisMaskGeometry.fromFaceResult(halfClosed, 200, 200, { clipToEyelids: true });
   assert.equal(halfMasks.length, 1);
   assert.equal(halfMasks[0].eyelidPolygon[1][1], 97 / 200);
+  assert.equal(halfMasks[0].rx, halfMasks[0].ry);
+
+  const scaledNarrow = IrisMaskGeometry.fromFaceResult(halfClosed, 200, 200, { irisScale: 1.2, irisRoundness: 1.0, eyelidMargin: 0 });
+  assert.equal(scaledNarrow[0].rx, scaledNarrow[0].ry);
+  assert.equal(scaledNarrow[0].eyelidPolygon[1][1], 97 / 200);
 
   const tiltedFace = {
     annotations: {

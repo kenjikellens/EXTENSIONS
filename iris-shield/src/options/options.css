@@ -239,62 +239,6 @@ body {
   border-color: var(--muted);
 }
 
-/* [.debug-subtabs-wrap] - Vertical stack grouping diagnostic preset tabs and status hint */
-.debug-subtabs-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-/* [.debug-tablist] - Single-row horizontally scrollable container for diagnostic layer tabs */
-.debug-tablist {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 2px;
-}
-
-/* [.debug-tab] - Fixed-layout tab button preserving stable width regardless of selection state */
-.debug-tab {
-  position: relative;
-  flex: none;
-  padding: 7px 10px 9px;
-  border: 0;
-  border-radius: 8px 8px 0 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-/* [.debug-tab:hover] - Soft hover highlight for unselected diagnostic preset tabs */
-.debug-tab:hover {
-  color: var(--text);
-}
-
-/* [.debug-tab:focus-visible] - High-contrast keyboard focus outline on diagnostic tabs */
-.debug-tab:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: -2px;
-}
-
-/* [.debug-tab[aria-selected="true"]] - Active diagnostic tab color without altering box dimensions */
-.debug-tab[aria-selected="true"] {
-  color: var(--accent);
-}
-
-/* [.debug-tab[aria-selected="true"]::after] - Forced-colors-safe bottom border indicator on active tab */
-.debug-tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 4px 0;
-  border-block-end: 2px solid var(--accent);
-}
-
 /* [.debug-layers] - Grouped container listing individual AI and detection visibility switches */
 .debug-layers {
   display: flex;

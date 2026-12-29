@@ -16,7 +16,10 @@ var ExtensionSettings = class _ExtensionSettings {
       minFemaleConfidence: _ExtensionSettings.DEFAULT_MIN_FEMALE_CONFIDENCE,
       faceDetectorConfidence: 0.25,
       irisScale: 1.15,
+      irisRoundness: 1,
+      irisEdgeFade: 0.35,
       clipToEyelids: true,
+      eyelidMargin: 0,
       maskOpacity: 1,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
@@ -29,7 +32,6 @@ var ExtensionSettings = class _ExtensionSettings {
       minElementSizePx: 48,
       backend: "auto",
       debugOverlay: false,
-      debugPreset: "all",
       debugShowBoxes: true,
       debugShowFaceMesh: true,
       debugShowEyes: true,
@@ -59,7 +61,10 @@ var ExtensionSettings = class _ExtensionSettings {
     this.minFemaleConfidence = _ExtensionSettings.clampNumber(state.minFemaleConfidence, 0.05, 0.95, defaults.minFemaleConfidence);
     this.faceDetectorConfidence = _ExtensionSettings.clampNumber(state.faceDetectorConfidence, 0.1, 0.9, defaults.faceDetectorConfidence);
     this.irisScale = _ExtensionSettings.clampNumber(state.irisScale, 0.6, 2.2, defaults.irisScale);
+    this.irisRoundness = _ExtensionSettings.clampNumber(state.irisRoundness, 0.5, 1, defaults.irisRoundness);
+    this.irisEdgeFade = _ExtensionSettings.clampNumber(state.irisEdgeFade, 0, 0.8, defaults.irisEdgeFade);
     this.clipToEyelids = Boolean(state.clipToEyelids);
+    this.eyelidMargin = _ExtensionSettings.clampNumber(state.eyelidMargin, -0.1, 0.25, defaults.eyelidMargin);
     this.maskOpacity = _ExtensionSettings.clampNumber(state.maskOpacity, 0.3, 1, defaults.maskOpacity);
     this.maxInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension)) ? Number(state.maxInferenceDimension) : defaults.maxInferenceDimension;
     this.videoInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.videoInferenceDimension)) ? Number(state.videoInferenceDimension) : defaults.videoInferenceDimension;
@@ -69,10 +74,9 @@ var ExtensionSettings = class _ExtensionSettings {
     this.motionCompensation = Boolean(state.motionCompensation);
     this.videoBufferSync = Boolean(state.videoBufferSync);
     this.videoBufferDelayMs = Math.round(_ExtensionSettings.clampNumber(state.videoBufferDelayMs, 80, 1e3, defaults.videoBufferDelayMs));
-    this.minElementSizePx = Math.round(_ExtensionSettings.clampNumber(state.minElementSizePx, 24, 160, defaults.minElementSizePx));
+    this.minElementSizePx = Math.round(_ExtensionSettings.clampNumber(state.minElementSizePx, 8, 128, defaults.minElementSizePx));
     this.backend = ["auto", "webgl", "cpu"].includes(state.backend) ? state.backend : "auto";
     this.debugOverlay = Boolean(state.debugOverlay);
-    this.debugPreset = ["all", "eyes", "face", "irises", "detection", "custom"].includes(state.debugPreset) ? state.debugPreset : "all";
     this.debugShowBoxes = Boolean(state.debugShowBoxes);
     this.debugShowFaceMesh = Boolean(state.debugShowFaceMesh);
     this.debugShowEyes = Boolean(state.debugShowEyes);
@@ -130,7 +134,9 @@ var ExtensionSettings = class _ExtensionSettings {
       this.minFemaleConfidence.toFixed(2),
       this.faceDetectorConfidence.toFixed(2),
       this.irisScale.toFixed(2),
+      this.irisRoundness.toFixed(2),
       this.clipToEyelids ? 1 : 0,
+      this.eyelidMargin.toFixed(2),
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0
@@ -148,7 +154,10 @@ var ExtensionSettings = class _ExtensionSettings {
       minFemaleConfidence: this.minFemaleConfidence,
       faceDetectorConfidence: this.faceDetectorConfidence,
       irisScale: this.irisScale,
+      irisRoundness: this.irisRoundness,
+      irisEdgeFade: this.irisEdgeFade,
       clipToEyelids: this.clipToEyelids,
+      eyelidMargin: this.eyelidMargin,
       maskOpacity: this.maskOpacity,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
@@ -161,7 +170,6 @@ var ExtensionSettings = class _ExtensionSettings {
       minElementSizePx: this.minElementSizePx,
       backend: this.backend,
       debugOverlay: this.debugOverlay,
-      debugPreset: this.debugPreset,
       debugShowBoxes: this.debugShowBoxes,
       debugShowFaceMesh: this.debugShowFaceMesh,
       debugShowEyes: this.debugShowEyes,

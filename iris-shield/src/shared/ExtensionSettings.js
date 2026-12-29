@@ -19,7 +19,10 @@ export class ExtensionSettings {
       minFemaleConfidence: ExtensionSettings.DEFAULT_MIN_FEMALE_CONFIDENCE,
       faceDetectorConfidence: 0.25,
       irisScale: 1.15,
+      irisRoundness: 1.0,
+      irisEdgeFade: 0.35,
       clipToEyelids: true,
+      eyelidMargin: 0.0,
       maskOpacity: 1.0,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
@@ -32,7 +35,6 @@ export class ExtensionSettings {
       minElementSizePx: 48,
       backend: 'auto',
       debugOverlay: false,
-      debugPreset: 'all',
       debugShowBoxes: true,
       debugShowFaceMesh: true,
       debugShowEyes: true,
@@ -67,7 +69,10 @@ export class ExtensionSettings {
     this.minFemaleConfidence = ExtensionSettings.clampNumber(state.minFemaleConfidence, 0.05, 0.95, defaults.minFemaleConfidence);
     this.faceDetectorConfidence = ExtensionSettings.clampNumber(state.faceDetectorConfidence, 0.10, 0.90, defaults.faceDetectorConfidence);
     this.irisScale = ExtensionSettings.clampNumber(state.irisScale, 0.60, 2.20, defaults.irisScale);
+    this.irisRoundness = ExtensionSettings.clampNumber(state.irisRoundness, 0.50, 1.00, defaults.irisRoundness);
+    this.irisEdgeFade = ExtensionSettings.clampNumber(state.irisEdgeFade, 0.00, 0.80, defaults.irisEdgeFade);
     this.clipToEyelids = Boolean(state.clipToEyelids);
+    this.eyelidMargin = ExtensionSettings.clampNumber(state.eyelidMargin, -0.10, 0.25, defaults.eyelidMargin);
     this.maskOpacity = ExtensionSettings.clampNumber(state.maskOpacity, 0.30, 1.0, defaults.maskOpacity);
     this.maxInferenceDimension = ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension))
       ? Number(state.maxInferenceDimension)
@@ -83,12 +88,9 @@ export class ExtensionSettings {
     this.motionCompensation = Boolean(state.motionCompensation);
     this.videoBufferSync = Boolean(state.videoBufferSync);
     this.videoBufferDelayMs = Math.round(ExtensionSettings.clampNumber(state.videoBufferDelayMs, 80, 1000, defaults.videoBufferDelayMs));
-    this.minElementSizePx = Math.round(ExtensionSettings.clampNumber(state.minElementSizePx, 24, 160, defaults.minElementSizePx));
+    this.minElementSizePx = Math.round(ExtensionSettings.clampNumber(state.minElementSizePx, 8, 128, defaults.minElementSizePx));
     this.backend = ['auto', 'webgl', 'cpu'].includes(state.backend) ? state.backend : 'auto';
     this.debugOverlay = Boolean(state.debugOverlay);
-    this.debugPreset = ['all', 'eyes', 'face', 'irises', 'detection', 'custom'].includes(state.debugPreset)
-      ? state.debugPreset
-      : 'all';
     this.debugShowBoxes = Boolean(state.debugShowBoxes);
     this.debugShowFaceMesh = Boolean(state.debugShowFaceMesh);
     this.debugShowEyes = Boolean(state.debugShowEyes);
@@ -151,7 +153,9 @@ export class ExtensionSettings {
       this.minFemaleConfidence.toFixed(2),
       this.faceDetectorConfidence.toFixed(2),
       this.irisScale.toFixed(2),
+      this.irisRoundness.toFixed(2),
       this.clipToEyelids ? 1 : 0,
+      this.eyelidMargin.toFixed(2),
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0,
@@ -170,7 +174,10 @@ export class ExtensionSettings {
       minFemaleConfidence: this.minFemaleConfidence,
       faceDetectorConfidence: this.faceDetectorConfidence,
       irisScale: this.irisScale,
+      irisRoundness: this.irisRoundness,
+      irisEdgeFade: this.irisEdgeFade,
       clipToEyelids: this.clipToEyelids,
+      eyelidMargin: this.eyelidMargin,
       maskOpacity: this.maskOpacity,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
@@ -183,7 +190,6 @@ export class ExtensionSettings {
       minElementSizePx: this.minElementSizePx,
       backend: this.backend,
       debugOverlay: this.debugOverlay,
-      debugPreset: this.debugPreset,
       debugShowBoxes: this.debugShowBoxes,
       debugShowFaceMesh: this.debugShowFaceMesh,
       debugShowEyes: this.debugShowEyes,

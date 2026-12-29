@@ -79,7 +79,9 @@ export class OffscreenAnalyzer {
     faceDetectorConfidence,
     maskMode,
     irisScale,
+    irisRoundness,
     clipToEyelids,
+    eyelidMargin,
     maxInferenceDimension,
     backend,
     debugOverlay,
@@ -123,7 +125,7 @@ export class OffscreenAnalyzer {
 
     const masks = matchingFaces
       .flatMap((face) =>
-        IrisMaskGeometry.fromFaceResult(face, width, height, { irisScale, clipToEyelids }),
+        IrisMaskGeometry.fromFaceResult(face, width, height, { irisScale, irisRoundness, clipToEyelids, eyelidMargin }),
       )
       .map((geometry) => geometry.toPlainObject());
 

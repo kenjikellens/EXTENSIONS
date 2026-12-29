@@ -1,3 +1,4 @@
+import { matchEyes } from './matchEyes.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
 
 /**
@@ -43,8 +44,9 @@ export class IrisMotionPredictor {
       return;
     }
 
+    const matches = matchEyes(masks, prevMasks, IrisMotionPredictor.MAX_LINK_DISTANCE);
     const nextVelocities = masks.map((mask) => {
-      const prev = this.findNearestMask(mask, prevMasks);
+      const prev = matches.get(mask);
       if (!prev) return { vx: 0, vy: 0 };
       const vx = ((mask.cx - prev.cx) / dt) * IrisMotionPredictor.VELOCITY_DAMPING;
       const vy = ((mask.cy - prev.cy) / dt) * IrisMotionPredictor.VELOCITY_DAMPING;
@@ -88,23 +90,6 @@ export class IrisMotionPredictor {
         eyelidPolygon: mask.eyelidPolygon.map(([px, py]) => [px + dx, py + dy]),
       });
     });
-  }
-
-  /**
-   * Finds the nearest previous iris geometry within MAX_LINK_DISTANCE in normalized 0..1 coordinates.
-   * Returns null when no sufficiently close match exists across frames.
-   */
-  findNearestMask(targetMask, candidates) {
-    let best = null;
-    let bestDist = IrisMotionPredictor.MAX_LINK_DISTANCE;
-    for (const candidate of candidates) {
-      const dist = Math.hypot(targetMask.cx - candidate.cx, targetMask.cy - candidate.cy);
-      if (dist <= bestDist) {
-        bestDist = dist;
-        best = candidate;
-      }
-    }
-    return best;
   }
 
   /**

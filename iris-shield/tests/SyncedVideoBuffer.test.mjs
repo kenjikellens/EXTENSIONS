@@ -35,3 +35,11 @@ test('SyncedVideoBuffer interpolates iris masks cleanly across every intermediat
   assert.equal(carried.masks.length, 1);
   assert.equal(carried.masks[0].cx, 0.30);
 });
+
+test('the remaining eye stays in place when the first eye disappears', () => {
+  const buffer = new SyncedVideoBuffer();
+  const left = new IrisMaskGeometry({ cx: 0.42, cy: 0.4, rx: 0.01, ry: 0.02 });
+  const right = new IrisMaskGeometry({ cx: 0.53, cy: 0.4, rx: 0.01, ry: 0.02 });
+  const remaining = buffer.interpolateMasks([left, right], [right], 0.75);
+  assert.deepEqual(remaining.map(mask => mask.cx), [right.cx]);
+});

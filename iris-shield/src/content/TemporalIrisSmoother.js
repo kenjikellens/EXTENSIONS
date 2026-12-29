@@ -1,3 +1,4 @@
+import { matchEyes } from './matchEyes.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
 
 /**
@@ -48,13 +49,10 @@ export class TemporalIrisSmoother {
       return this.smoothedMasks;
     }
 
-    const usedPrev = new Set();
+    const matches = matchEyes(incoming, this.smoothedMasks, TemporalIrisSmoother.MAX_MATCH_DISTANCE);
     const nextSmoothed = incoming.map((mask) => {
-      const matchIdx = this.findNearestIndex(mask, this.smoothedMasks, usedPrev);
-      if (matchIdx < 0) return mask;
-
-      usedPrev.add(matchIdx);
-      const prev = this.smoothedMasks[matchIdx];
+      const prev = matches.get(mask);
+      if (!prev) return mask;
       const jump = Math.hypot(mask.cx - prev.cx, mask.cy - prev.cy);
       const alpha = jump > TemporalIrisSmoother.SNAP_DISTANCE ? 1.0 : TemporalIrisSmoother.SMOOTH_ALPHA;
       if (alpha >= 1.0) return mask;
@@ -79,23 +77,5 @@ export class TemporalIrisSmoother {
     this.smoothedMasks = nextSmoothed;
     this.lastUpdatedAt = now;
     return this.smoothedMasks;
-  }
-
-  /**
-   * Finds the nearest unused previous iris geometry within MAX_MATCH_DISTANCE.
-   * Returns -1 when no close match exists across consecutive frames.
-   */
-  findNearestIndex(target, candidates, usedSet) {
-    let bestIdx = -1;
-    let bestDist = TemporalIrisSmoother.MAX_MATCH_DISTANCE;
-    for (let i = 0; i < candidates.length; i++) {
-      if (usedSet.has(i)) continue;
-      const dist = Math.hypot(target.cx - candidates[i].cx, target.cy - candidates[i].cy);
-      if (dist <= bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
   }
 }

@@ -717,6 +717,119 @@
     }
   };
 
+  // src/content/EyeVisibility.js
+  var EyeVisibility = class _EyeVisibility {
+    filter(source, masks, width, height) {
+      if (!masks.length || !width || !height) return masks;
+      try {
+        if (!this.ctx) {
+          const canvas = document.createElement("canvas");
+          canvas.height = 5;
+          this.ctx = canvas.getContext("2d", { willReadFrequently: true });
+        }
+        const ctx = this.ctx;
+        const stride = 9 * masks.length;
+        if (ctx.canvas.width !== stride) ctx.canvas.width = stride;
+        ctx.clearRect(0, 0, stride, 5);
+        masks.forEach(({ cx, cy, rx, ry, rotationRad }, i) => {
+          ctx.setTransform(1, 0, 0, 1, i * 9 + 4.5, 2.5);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(-4.5, -2.5, 9, 5);
+          ctx.clip();
+          ctx.rotate(-rotationRad);
+          const w = rx * width * 5;
+          const h = ry * height * 5;
+          ctx.drawImage(source, cx * width - w / 2, cy * height - h / 2, w, h, -7, -7, 14, 14);
+          ctx.restore();
+        });
+        ctx.resetTransform();
+        const pixels = ctx.getImageData(0, 0, stride, 5).data;
+        const visible = [];
+        masks.forEach((mask, i) => {
+          if (mask.rx * width < 3 || mask.ry * height < 3) visible.push(mask);
+          else if (_EyeVisibility.hasEyeContrast(pixels, stride, i * 9)) {
+            visible.push(_EyeVisibility.alignPupil(mask, pixels, stride, i * 9, width, height));
+          }
+        });
+        return visible;
+      } catch {
+        this.ctx = null;
+        return masks;
+      }
+    }
+    // Estimate the iris centre along the eyelid axis. Both sides must be
+    // brighter than the centre, so a single shadow edge cannot pull the mask.
+    static alignPupil(mask, pixels, stride, offset, width, height) {
+      const columns = [];
+      for (let x = 0; x < 9; x++) {
+        let sum = 0;
+        for (let y = 1; y <= 3; y++) {
+          const p = 4 * (y * stride + offset + x);
+          if (pixels[p + 3] !== 255) return mask;
+          sum += pixels[p] + 2 * pixels[p + 1] + pixels[p + 2];
+        }
+        columns.push(sum / 12);
+      }
+      const reference = Math.min(columns[0], columns[8]);
+      const contrast = reference - Math.min(...columns.slice(3, 6));
+      if (contrast < 24) return mask;
+      let weight = 0;
+      let moment = 0;
+      for (let x = 1; x <= 7; x++) {
+        const darkness = Math.max(0, reference - columns[x] - contrast * 0.2);
+        weight += darkness;
+        moment += darkness * (x - 4);
+      }
+      const shift = Math.max(-1.5, Math.min(1.5, moment / weight));
+      if (Math.abs(shift) < 0.15) return mask;
+      const dx = shift * mask.rx * 5 / 14 * 0.85;
+      return new IrisMaskGeometry({
+        ...mask,
+        cx: mask.cx + dx * Math.cos(mask.rotationRad),
+        cy: mask.cy + dx * width / height * Math.sin(mask.rotationRad)
+      });
+    }
+    static hasEyeContrast(pixels, stride, offset) {
+      let low = 255;
+      let high = 0;
+      let pupil = 255;
+      let surround = 0;
+      for (let y = 0; y < 5; y++) {
+        for (let x = 0; x < 9; x++) {
+          const p = 4 * (y * stride + offset + x);
+          if (pixels[p + 3] < 255) return true;
+          const luma = (pixels[p] + 2 * pixels[p + 1] + pixels[p + 2]) / 4;
+          low = Math.min(low, luma);
+          high = Math.max(high, luma);
+          if (x >= 3 && x <= 5 && y >= 1 && y <= 3) pupil = Math.min(pupil, luma);
+          if (x <= 1 || x >= 7) surround = Math.max(surround, luma);
+        }
+      }
+      return high - low >= 10 && pupil <= surround + 6;
+    }
+  };
+
+  // src/content/matchEyes.js
+  function matchEyes(current, candidates, maxDistance) {
+    const pairs = [];
+    for (const eye of current) {
+      for (const candidate of candidates) {
+        const distance = Math.hypot(eye.cx - candidate.cx, eye.cy - candidate.cy);
+        if (distance <= maxDistance) pairs.push({ eye, candidate, distance });
+      }
+    }
+    pairs.sort((a, b) => a.distance - b.distance);
+    const matches = /* @__PURE__ */ new Map();
+    const used = /* @__PURE__ */ new Set();
+    for (const { eye, candidate } of pairs) {
+      if (matches.has(eye) || used.has(candidate)) continue;
+      matches.set(eye, candidate);
+      used.add(candidate);
+    }
+    return matches;
+  }
+
   // src/content/IrisMotionPredictor.js
   var IrisMotionPredictor = class _IrisMotionPredictor {
     static MAX_LINK_DISTANCE = 0.08;
@@ -753,8 +866,9 @@
         this.velocities = masks.map(() => ({ vx: 0, vy: 0 }));
         return;
       }
+      const matches = matchEyes(masks, prevMasks, _IrisMotionPredictor.MAX_LINK_DISTANCE);
       const nextVelocities = masks.map((mask) => {
-        const prev = this.findNearestMask(mask, prevMasks);
+        const prev = matches.get(mask);
         if (!prev) return { vx: 0, vy: 0 };
         const vx = (mask.cx - prev.cx) / dt * _IrisMotionPredictor.VELOCITY_DAMPING;
         const vy = (mask.cy - prev.cy) / dt * _IrisMotionPredictor.VELOCITY_DAMPING;
@@ -792,22 +906,6 @@
           eyelidPolygon: mask.eyelidPolygon.map(([px, py]) => [px + dx, py + dy])
         });
       });
-    }
-    /**
-     * Finds the nearest previous iris geometry within MAX_LINK_DISTANCE in normalized 0..1 coordinates.
-     * Returns null when no sufficiently close match exists across frames.
-     */
-    findNearestMask(targetMask, candidates) {
-      let best = null;
-      let bestDist = _IrisMotionPredictor.MAX_LINK_DISTANCE;
-      for (const candidate of candidates) {
-        const dist = Math.hypot(targetMask.cx - candidate.cx, targetMask.cy - candidate.cy);
-        if (dist <= bestDist) {
-          bestDist = dist;
-          best = candidate;
-        }
-      }
-      return best;
     }
     /**
      * Clamps a single-axis extrapolated displacement inside [-MAX_SHIFT_RATIO, MAX_SHIFT_RATIO].
@@ -859,12 +957,10 @@
         this.lastUpdatedAt = now;
         return this.smoothedMasks;
       }
-      const usedPrev = /* @__PURE__ */ new Set();
+      const matches = matchEyes(incoming, this.smoothedMasks, _TemporalIrisSmoother.MAX_MATCH_DISTANCE);
       const nextSmoothed = incoming.map((mask) => {
-        const matchIdx = this.findNearestIndex(mask, this.smoothedMasks, usedPrev);
-        if (matchIdx < 0) return mask;
-        usedPrev.add(matchIdx);
-        const prev = this.smoothedMasks[matchIdx];
+        const prev = matches.get(mask);
+        if (!prev) return mask;
         const jump = Math.hypot(mask.cx - prev.cx, mask.cy - prev.cy);
         const alpha = jump > _TemporalIrisSmoother.SNAP_DISTANCE ? 1 : _TemporalIrisSmoother.SMOOTH_ALPHA;
         if (alpha >= 1) return mask;
@@ -885,23 +981,6 @@
       this.lastUpdatedAt = now;
       return this.smoothedMasks;
     }
-    /**
-     * Finds the nearest unused previous iris geometry within MAX_MATCH_DISTANCE.
-     * Returns -1 when no close match exists across consecutive frames.
-     */
-    findNearestIndex(target, candidates, usedSet) {
-      let bestIdx = -1;
-      let bestDist = _TemporalIrisSmoother.MAX_MATCH_DISTANCE;
-      for (let i = 0; i < candidates.length; i++) {
-        if (usedSet.has(i)) continue;
-        const dist = Math.hypot(target.cx - candidates[i].cx, target.cy - candidates[i].cy);
-        if (dist <= bestDist) {
-          bestDist = dist;
-          bestIdx = i;
-        }
-      }
-      return bestIdx;
-    }
   };
 
   // src/content/SyncedAudioDelay.js
@@ -921,14 +1000,6 @@
       this.desiredDelayMs = 0;
       this.lastAppliedDelayMs = -1;
       this.boundResume = () => this.tryResumeAndSync();
-    }
-    /**
-     * Returns true when audio is either delayed in sync or the video itself is currently muted.
-     * Used by VideoMediaTarget to decide if delayed video frame buffering can engage safely.
-     */
-    isReadyForVideoDelay() {
-      if (this.video.muted || this.video.volume === 0) return true;
-      return this.isAttached && this.audioContext?.state === "running";
     }
     /**
      * Checks whether the video source can be safely routed through Web Audio without CORS muting.
@@ -952,10 +1023,7 @@
     async syncDelay(delayMs) {
       this.desiredDelayMs = Math.max(0, Math.min(1e3, Number(delayMs) || 0));
       if (this.hasFailed) return false;
-      if (!this.isAudioRouteSafe()) {
-        this.hasFailed = true;
-        return false;
-      }
+      if (!this.isAudioRouteSafe()) return false;
       if (!this.audioContext) {
         const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
         if (!AudioCtx) {
@@ -965,7 +1033,12 @@
         try {
           this.audioContext = new AudioCtx({ latencyHint: "playback" });
         } catch {
-          this.audioContext = new AudioCtx();
+          try {
+            this.audioContext = new AudioCtx();
+          } catch {
+            this.hasFailed = true;
+            return false;
+          }
         }
         this.audioContext.addEventListener("statechange", () => {
           if (this.audioContext?.state === "interrupted") {
@@ -976,43 +1049,55 @@
         document.addEventListener("keydown", this.boundResume, { capture: true, passive: true });
       }
       if (this.audioContext.state === "suspended" || this.audioContext.state === "interrupted") {
+        if (this.resuming) return false;
+        this.resuming = true;
         try {
           await this.audioContext.resume();
         } catch {
+          return false;
+        } finally {
+          this.resuming = false;
         }
       }
-      if (this.audioContext.state !== "running") {
+      if (this.audioContext?.state !== "running") {
         return false;
       }
       if (!this.isAttached) {
         try {
+          this.output = this.audioContext.createGain();
+          this.output.connect(this.audioContext.destination);
           this.sourceNode = this.audioContext.createMediaElementSource(this.video);
-          this.delayNode = this.audioContext.createDelay(_SyncedAudioDelay.MAX_DELAY_SECONDS);
-          this.sourceNode.connect(this.delayNode);
-          this.delayNode.connect(this.audioContext.destination);
           this.isAttached = true;
         } catch {
           this.hasFailed = true;
           return false;
         }
       }
-      if (this.delayNode && this.audioContext && this.lastAppliedDelayMs !== this.desiredDelayMs) {
-        const targetSeconds = Math.min(_SyncedAudioDelay.MAX_DELAY_SECONDS - 0.1, this.desiredDelayMs / 1e3);
-        this.delayNode.delayTime.setTargetAtTime(targetSeconds, this.audioContext.currentTime, 0.015);
-        this.lastAppliedDelayMs = this.desiredDelayMs;
-      }
+      this.applyDelay(this.desiredDelayMs);
       return true;
     }
-    /**
-     * Sets the audio delay back to zero milliseconds without tearing down the connected audio graph.
-     * Called when buffer sync is turned off or the extension is paused.
-     */
+    // Never modulate a playing delay line. A moving read head bends pitch.
+    // A fresh line also prevents pre-seek audio leaking into the next scene.
+    applyDelay(ms) {
+      if (!this.isAttached || this.lastAppliedDelayMs === ms) return;
+      const ctx = this.audioContext;
+      const next = ctx.createDelay(_SyncedAudioDelay.MAX_DELAY_SECONDS);
+      next.delayTime.value = ms / 1e3;
+      this.delayNode?.disconnect();
+      this.sourceNode.disconnect();
+      this.sourceNode.connect(next);
+      next.connect(this.output);
+      this.delayNode = next;
+      this.lastAppliedDelayMs = ms;
+      const gain = this.output.gain;
+      gain.cancelScheduledValues(ctx.currentTime);
+      gain.setValueAtTime(0, ctx.currentTime);
+      gain.setValueAtTime(0, ctx.currentTime + ms / 1e3);
+      gain.linearRampToValueAtTime(1, ctx.currentTime + ms / 1e3 + 8e-3);
+    }
     bypass() {
       this.desiredDelayMs = 0;
-      if (this.delayNode && this.audioContext && this.audioContext.state === "running" && this.lastAppliedDelayMs !== 0) {
-        this.delayNode.delayTime.setTargetAtTime(0, this.audioContext.currentTime, 0.01);
-        this.lastAppliedDelayMs = 0;
-      }
+      this.applyDelay(0);
     }
     /**
      * Attempts to resume a suspended AudioContext after a user gesture and apply pending delay.
@@ -1027,7 +1112,7 @@
           return;
         }
       }
-      if (this.audioContext.state === "running") {
+      if (this.audioContext?.state === "running") {
         document.removeEventListener("pointerdown", this.boundResume, { capture: true });
         document.removeEventListener("keydown", this.boundResume, { capture: true });
         await this.syncDelay(this.desiredDelayMs);
@@ -1040,10 +1125,10 @@
     dispose() {
       document.removeEventListener("pointerdown", this.boundResume, { capture: true });
       document.removeEventListener("keydown", this.boundResume, { capture: true });
-      this.bypass();
       try {
         this.sourceNode?.disconnect();
         this.delayNode?.disconnect();
+        this.output?.disconnect();
         this.audioContext?.close();
       } catch {
       }
@@ -1237,9 +1322,10 @@
   // src/content/SyncedVideoBuffer.js
   var SyncedVideoBuffer = class _SyncedVideoBuffer {
     static MAX_BUFFER_FRAMES = 44;
-    static MAX_HISTORY_SAMPLES = 36;
+    static MAX_HISTORY_SAMPLES = 120;
     static MAX_INTERPOLATION_LINK = 0.22;
-    static MAX_CARRY_FORWARD_MS = 800;
+    static MAX_CARRY_FORWARD_MS = 125;
+    static MAX_FRAME_AGE_MS = 200;
     /**
      * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
      * Uses SmoothFrames-style sibling placement so YouTube controls render above without a bottom seam.
@@ -1252,15 +1338,18 @@
       this.context = null;
       this.resizeObserver = null;
       this.isVisibleOnScreen = false;
-      this.isCapturing = false;
+      this.capture = null;
+      this.visibility = new EyeVisibility();
     }
     /**
      * Copies the current video frame via createImageBitmap bounded to renderDimension to prevent VRAM stalls.
      * Guards against overlapping async copies and closes evicted bitmaps immediately.
      */
     async pushCurrentFrame(capturedAt, renderDimension = 0) {
-      if (!this.video?.videoWidth || !this.video?.videoHeight || this.isCapturing) return;
-      this.isCapturing = true;
+      if (!this.video?.videoWidth || !this.video?.videoHeight) return;
+      if (this.capture && capturedAt - this.capture.at < 500) return;
+      const token = { at: capturedAt };
+      this.capture = token;
       try {
         const vw = this.video.videoWidth;
         const vh = this.video.videoHeight;
@@ -1276,11 +1365,16 @@
               resizeHeight: targetH,
               resizeQuality: "medium"
             });
-          } catch {
+          } catch (error) {
+            if (this.capture !== token || error?.name === "SecurityError") throw error;
             frameHandle = await createImageBitmap(this.video);
           }
         } else {
           frameHandle = await createImageBitmap(this.video);
+        }
+        if (this.capture !== token) {
+          frameHandle.close();
+          return;
         }
         this.frames.push({
           handle: frameHandle,
@@ -1292,8 +1386,10 @@
           const evicted = this.frames.shift();
           evicted?.handle?.close();
         }
+      } catch (error) {
+        if (this.capture === token) throw error;
       } finally {
-        this.isCapturing = false;
+        if (this.capture === token) this.capture = null;
       }
     }
     /**
@@ -1322,10 +1418,14 @@
       debugHideMasks = false,
       renderDimension = 0
     } = {}) {
-      if (!this.frames.length) return false;
       const targetTime = now - delayMs;
-      const entry = this.pickFrameForTime(targetTime);
-      if (!entry) return false;
+      const first = this.frames[0];
+      const warmingUp = first && targetTime < first.capturedAt && now - first.capturedAt <= delayMs;
+      const entry = warmingUp ? first : this.pickFrameForTime(targetTime);
+      if (!entry || targetTime - entry.capturedAt > _SyncedVideoBuffer.MAX_FRAME_AGE_MS) {
+        this.hideCanvas();
+        return false;
+      }
       this.ensureCanvasOverlay();
       this.syncCanvasLayout();
       const maxRenderDim = renderDimension === 0 ? 2560 : Math.max(360, Number(renderDimension) || 1920);
@@ -1339,7 +1439,13 @@
       this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
       const { masks, debugFaces } = this.getMasksForTimestamp(entry.capturedAt);
       if (!(debugOverlay && debugHideMasks)) {
-        this.drawMasksOnFrame(masks, targetW, targetH, { maskOpacity, borderFade });
+        const latest = this.analyzedHistory.at(-1);
+        if (entry.analysis !== latest || !entry.visibleMasks) {
+          entry.analysis = latest;
+          entry.visibleMasks = this.visibility.filter(entry.handle, masks, entry.width, entry.height);
+        }
+        const visible = entry.visibleMasks;
+        this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade });
       }
       if (debugOverlay && debugFaces.length > 0) {
         DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
@@ -1372,6 +1478,10 @@
           break;
         }
       }
+      if (!before || !after || after.capturedAt - before.capturedAt > 400) {
+        if (before && timestamp - before.capturedAt > _SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) before = null;
+        if (after && after.capturedAt - timestamp > _SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) after = null;
+      }
       if (before && after) {
         if (before === after || after.capturedAt === before.capturedAt) {
           return { masks: before.masks, debugFaces: before.debugFaces };
@@ -1382,13 +1492,8 @@
           debugFaces: alpha < 0.5 ? before.debugFaces : after.debugFaces
         };
       }
-      if (before) {
-        if (timestamp - before.capturedAt <= _SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) {
-          return { masks: before.masks, debugFaces: before.debugFaces };
-        }
-        return { masks: [], debugFaces: [] };
-      }
-      return { masks: after.masks, debugFaces: after.debugFaces };
+      const nearest = before ?? after;
+      return { masks: nearest?.masks ?? [], debugFaces: nearest?.debugFaces ?? [] };
     }
     /**
      * Linearly interpolates each iris mask from prevMasks toward its nearest match in nextMasks.
@@ -1398,25 +1503,15 @@
       if (!prevMasks.length) return alpha > 0.5 ? nextMasks : [];
       if (!nextMasks.length) return alpha < 0.5 ? prevMasks : [];
       const t = Math.min(1, Math.max(0, alpha));
-      const usedNext = /* @__PURE__ */ new Set();
+      const matches = matchEyes(prevMasks, nextMasks, _SyncedVideoBuffer.MAX_INTERPOLATION_LINK);
+      const usedNext = new Set(matches.values());
       const interpolated = [];
       for (const prev of prevMasks) {
-        let bestIdx = -1;
-        let bestDist = _SyncedVideoBuffer.MAX_INTERPOLATION_LINK;
-        for (let i = 0; i < nextMasks.length; i++) {
-          if (usedNext.has(i)) continue;
-          const dist = Math.hypot(nextMasks[i].cx - prev.cx, nextMasks[i].cy - prev.cy);
-          if (dist <= bestDist) {
-            bestDist = dist;
-            bestIdx = i;
-          }
-        }
-        if (bestIdx < 0) {
+        const next = matches.get(prev);
+        if (!next) {
           if (t < 0.5) interpolated.push(prev);
           continue;
         }
-        usedNext.add(bestIdx);
-        const next = nextMasks[bestIdx];
         const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === next.eyelidPolygon.length ? prev.eyelidPolygon.map(([px, py], idx) => [
           px + (next.eyelidPolygon[idx][0] - px) * t,
           py + (next.eyelidPolygon[idx][1] - py) * t
@@ -1431,7 +1526,7 @@
         }));
       }
       for (let i = 0; i < nextMasks.length; i++) {
-        if (!usedNext.has(i) && t >= 0.5) {
+        if (!usedNext.has(nextMasks[i]) && t >= 0.5) {
           interpolated.push(nextMasks[i]);
         }
       }
@@ -1439,11 +1534,11 @@
     }
     /**
      * Selects the buffered frame closest to targetTime without exceeding it when earlier frames exist.
-     * Falls back to the oldest available frame during initial buffer fill.
+     * Returns null until the first frame is due.
      */
     pickFrameForTime(targetTime) {
       if (this.frames.length === 0) return null;
-      let chosen = this.frames[0];
+      let chosen = null;
       for (const entry of this.frames) {
         if (entry.capturedAt <= targetTime) {
           chosen = entry;
@@ -1533,6 +1628,7 @@
      * Called on pause, seek, disable, or source change.
      */
     flush() {
+      this.capture = null;
       for (const entry of this.frames) {
         entry?.handle?.close();
       }
@@ -1569,27 +1665,37 @@
       this.audioDelay = new SyncedAudioDelay(element);
       this.videoBuffer = new SyncedVideoBuffer(element);
       this.isBufferRenderingActive = false;
-      this.avgInferenceMs = 80;
+      this.visibility = new EyeVisibility();
+      this.generation = 0;
+      this.displayDelay = 0;
+      this.lastDisplayAt = 0;
       this.lastInferenceAt = 0;
       this.lastBufferPushAt = 0;
       this.frameHandle = 0;
       this.displayRafId = 0;
       this.usesVideoFrameCallback = typeof element.requestVideoFrameCallback === "function";
       this.isLoopRunning = false;
-      this.boundTriggerSingle = () => {
+      this.boundReset = () => {
+        this.generation++;
         this.smoother.reset();
-        this.motionPredictor.resetMotion();
+        this.motionPredictor.updateSample([], 0);
         this.videoBuffer.flush();
-        this.setBufferRenderingActive(false);
+        this.useLiveVideo();
+        this.applyAnalysisResult([], 0, []);
+      };
+      this.boundTriggerSingle = () => {
+        this.boundReset();
+        const settings = this.callbacks.getSettings();
+        if (this.isLoopRunning && settings.videoBufferSync) {
+          this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
+        }
         this.requestSingleSample();
+        this.ensureLoopRunning();
       };
       this.boundOnPlay = () => this.ensureLoopRunning();
       this.boundOnPauseOrEnd = () => {
-        this.motionPredictor.resetMotion();
         this.stopLoop();
-        this.videoBuffer.flush();
-        this.audioDelay.bypass();
-        this.setBufferRenderingActive(false);
+        this.boundReset();
         this.requestSingleSample();
       };
     }
@@ -1602,6 +1708,8 @@
       this.element.addEventListener("playing", this.boundOnPlay);
       this.element.addEventListener("pause", this.boundOnPauseOrEnd);
       this.element.addEventListener("ended", this.boundOnPauseOrEnd);
+      this.element.addEventListener("seeking", this.boundReset);
+      this.element.addEventListener("emptied", this.boundReset);
       this.element.addEventListener("seeked", this.boundTriggerSingle);
       this.element.addEventListener("loadeddata", this.boundTriggerSingle);
       this.element.addEventListener("loadedmetadata", this.boundTriggerSingle);
@@ -1618,8 +1726,7 @@
       const settings = this.callbacks.getSettings();
       if (!settings.videoBufferSync) {
         this.videoBuffer.flush();
-        this.audioDelay.bypass();
-        this.setBufferRenderingActive(false);
+        this.useLiveVideo();
       } else if (!this.element.paused && this.isVisible) {
         this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
       }
@@ -1638,6 +1745,8 @@
       this.element.removeEventListener("playing", this.boundOnPlay);
       this.element.removeEventListener("pause", this.boundOnPauseOrEnd);
       this.element.removeEventListener("ended", this.boundOnPauseOrEnd);
+      this.element.removeEventListener("seeking", this.boundReset);
+      this.element.removeEventListener("emptied", this.boundReset);
       this.element.removeEventListener("seeked", this.boundTriggerSingle);
       this.element.removeEventListener("loadeddata", this.boundTriggerSingle);
       this.element.removeEventListener("loadedmetadata", this.boundTriggerSingle);
@@ -1656,9 +1765,7 @@
       super.setVisible(visible);
       if (!visible) {
         this.stopLoop();
-        this.videoBuffer.flush();
-        this.audioDelay.bypass();
-        this.setBufferRenderingActive(false);
+        this.boundReset();
         return;
       }
       if (!this.element.paused) {
@@ -1700,12 +1807,9 @@
       this.isBufferRenderingActive = active;
       this.callbacks.onMasksUpdated(false);
     }
-    /**
-     * Computes effective buffer delay clamped to keep delayed frames safely behind measured AI inference latency.
-     * Prevents delayed frames from outrunning inference up to the 1000 ms maximum buffer limit.
-     */
+    // Keep the audio clock independent of per-frame inference jitter.
     getEffectiveDelayMs(settings) {
-      return Math.max(settings.videoBufferDelayMs, Math.min(1e3, Math.round(this.avgInferenceMs + 35)));
+      return Math.max(80, Math.min(1e3, settings.videoBufferDelayMs ?? 300));
     }
     /**
      * Returns motion-compensated smoothed iris masks during playback when buffer sync is inactive.
@@ -1713,7 +1817,9 @@
      */
     getRenderableMasks(now = performance.now()) {
       const enabled = !this.isBufferRenderingActive && !this.element.paused && !this.element.ended && Boolean(this.callbacks.getSettings().motionCompensation);
-      return this.motionPredictor.getPredictedMasks(now, enabled);
+      if (!this.element.paused && now - this.motionPredictor.capturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
+      const masks = this.motionPredictor.getPredictedMasks(now, enabled);
+      return this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
     }
     /**
      * Starts the frame-sampling and 60 FPS overlay render loops if visible and playing.
@@ -1724,7 +1830,7 @@
       if (this.element.paused || this.element.ended) return;
       this.isLoopRunning = true;
       const settings = this.callbacks.getSettings();
-      if (settings.videoBufferSync) {
+      if (settings.videoBufferSync && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element) {
         this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
       }
       this.scheduleNextTick();
@@ -1755,26 +1861,22 @@
      */
     scheduleNextTick() {
       if (!this.isLoopRunning || this.isDisposed) return;
-      const onTick = async () => {
+      const onTick = () => {
         this.frameHandle = 0;
         if (!this.isLoopRunning || this.isDisposed) return;
+        const capturedAt = performance.now();
         const settings = this.callbacks.getSettings();
-        if (settings.videoBufferSync && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
-          const now = performance.now();
-          const minPushGap = this.getEffectiveDelayMs(settings) >= 600 ? 28 : 0;
+        if (settings.videoBufferSync && !this.element.seeking && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
+          const now = capturedAt;
+          const minPushGap = this.getEffectiveDelayMs(settings) / (SyncedVideoBuffer.MAX_BUFFER_FRAMES - 3);
           if (now - this.lastBufferPushAt >= minPushGap) {
             this.lastBufferPushAt = now;
-            try {
-              await this.videoBuffer.pushCurrentFrame(now, settings.videoRenderDimension);
-            } catch (error) {
-              if (error?.name === "SecurityError") {
-                this.markProtectedStream();
-                return;
-              }
-            }
+            this.videoBuffer.pushCurrentFrame(now, settings.videoRenderDimension).catch((error) => {
+              if (!this.isDisposed && error?.name === "SecurityError") this.markProtectedStream();
+            });
           }
         }
-        this.sampleCurrentFrameIfDue();
+        this.sampleCurrentFrameIfDue(capturedAt);
         if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
           this.scheduleNextTick();
         } else {
@@ -1791,6 +1893,23 @@
         });
       }
     }
+    useLiveVideo() {
+      this.missingSince = null;
+      this.displayDelay = 0;
+      this.lastDisplayAt = 0;
+      this.videoBuffer.hideCanvas();
+      this.audioDelay.bypass();
+      this.setBufferRenderingActive(false);
+    }
+    // Start at the configured delay. Only slew video for a manual slider change.
+    advanceDelay(now, desired) {
+      if (this.lastDisplayAt === 0) this.displayDelay = desired;
+      const elapsed = this.lastDisplayAt ? Math.max(0, now - this.lastDisplayAt) : 0;
+      this.lastDisplayAt = now;
+      const step = Math.min(12, elapsed * 0.2);
+      this.displayDelay += Math.max(-step, Math.min(step, desired - this.displayDelay));
+      return this.displayDelay;
+    }
     /**
      * Schedules smooth 60 FPS Shadow-DOM repaints during playback for buffer sync or motion prediction.
      * Ensures delayed video frames and predicted iris circles animate smoothly between inferences.
@@ -1801,28 +1920,40 @@
         this.displayRafId = 0;
         if (!this.isLoopRunning || this.isDisposed) return;
         const settings = this.callbacks.getSettings();
-        const canUseBuffer = settings.videoBufferSync && !this.isProtected && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element && this.audioDelay.isReadyForVideoDelay();
+        const canUseBuffer = settings.videoBufferSync && !this.isProtected && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element;
+        let rendered = false;
         if (canUseBuffer) {
-          const delayMs = this.getEffectiveDelayMs(settings);
-          this.audioDelay.syncDelay(delayMs);
-          const rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
-            maskOpacity: settings.maskOpacity,
-            borderFade: settings.irisEdgeFade,
-            debugOverlay: settings.debugOverlay,
-            debugShowBoxes: settings.debugShowBoxes,
-            debugShowFaceMesh: settings.debugShowFaceMesh,
-            debugShowEyes: settings.debugShowEyes,
-            debugShowIrises: settings.debugShowIrises,
-            debugHideMasks: settings.debugHideMasks,
-            renderDimension: settings.videoRenderDimension
-          });
-          this.setBufferRenderingActive(rendered);
-        } else {
-          this.videoBuffer.hideCanvas();
-          this.setBufferRenderingActive(false);
-          if (this.masks.length > 0 && settings.motionCompensation) {
-            this.callbacks.onMasksUpdated(false);
+          const delayMs = this.advanceDelay(now, this.getEffectiveDelayMs(settings));
+          try {
+            rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
+              maskOpacity: settings.maskOpacity,
+              borderFade: settings.irisEdgeFade,
+              debugOverlay: settings.debugOverlay,
+              debugShowBoxes: settings.debugShowBoxes,
+              debugShowFaceMesh: settings.debugShowFaceMesh,
+              debugShowEyes: settings.debugShowEyes,
+              debugShowIrises: settings.debugShowIrises,
+              debugHideMasks: settings.debugHideMasks,
+              renderDimension: settings.videoRenderDimension
+            });
+          } catch {
+            this.videoBuffer.flush();
           }
+        }
+        if (rendered) {
+          this.missingSince = null;
+          if (!this.isBufferRenderingActive) this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
+          this.setBufferRenderingActive(true);
+        } else {
+          if (canUseBuffer) {
+            this.videoBuffer.hideCanvas();
+            this.missingSince ??= now;
+            if (now - this.missingSince > 250) this.audioDelay.bypass();
+            this.setBufferRenderingActive(false);
+          } else {
+            this.useLiveVideo();
+          }
+          if (this.masks.length) this.callbacks.onMasksUpdated(false);
         }
         if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
           this.scheduleDisplayTick();
@@ -1835,19 +1966,19 @@
      */
     async requestSingleSample() {
       if (this.isDisposed || this.isProtected || !this.isVisible) return;
-      this.lastInferenceAt = 0;
+      this.lastInferenceAt = -Infinity;
       await this.sampleCurrentFrameIfDue();
     }
     /**
      * Captures and analyzes the current video frame when throttling and readiness conditions are met.
      * Feeds TemporalIrisSmoother, IrisMotionPredictor, and SyncedVideoBuffer with exact timestamps.
      */
-    async sampleCurrentFrameIfDue() {
+    async sampleCurrentFrameIfDue(capturedAt = performance.now()) {
       if (this.isDisposed || this.isProtected || this.isAnalyzing || !this.isVisible) return;
-      if (this.element.readyState < 2 || !this.hasAnalyzableSize()) return;
+      if (this.element.seeking || this.element.readyState < 2 || !this.hasAnalyzableSize()) return;
       const intervalMs = this.callbacks.getSettings().videoIntervalMs ?? 16;
-      const capturedAt = performance.now();
       if (capturedAt - this.lastInferenceAt < intervalMs) return;
+      const generation = this.generation;
       this.isAnalyzing = true;
       this.lastInferenceAt = capturedAt;
       try {
@@ -1857,10 +1988,9 @@
           mediaId: this.mediaId,
           maxInferenceDimension: this.getMaxInferenceDimension()
         });
-        if (!this.isDisposed) {
-          const roundTripMs = performance.now() - capturedAt;
-          this.avgInferenceMs = this.avgInferenceMs * 0.7 + roundTripMs * 0.3;
+        if (!this.isDisposed && !this.isProtected && generation === this.generation) {
           this.videoBuffer.attachAnalysisResult(capturedAt, masks, debugFaces);
+          if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
           const smoothed = this.smoother.update(masks, performance.now());
           this.motionPredictor.updateSample(smoothed, capturedAt);
           this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces);
@@ -1871,6 +2001,7 @@
         }
       } finally {
         this.isAnalyzing = false;
+        if (generation !== this.generation) this.requestSingleSample();
       }
     }
     /**

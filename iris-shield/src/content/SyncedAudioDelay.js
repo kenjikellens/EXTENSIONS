@@ -21,15 +21,6 @@ export class SyncedAudioDelay {
   }
 
   /**
-   * Returns true when audio is either delayed in sync or the video itself is currently muted.
-   * Used by VideoMediaTarget to decide if delayed video frame buffering can engage safely.
-   */
-  isReadyForVideoDelay() {
-    if (this.video.muted || this.video.volume === 0) return true;
-    return this.isAttached && this.audioContext?.state === 'running';
-  }
-
-  /**
    * Checks whether the video source can be safely routed through Web Audio without CORS muting.
    * Allows MediaSource (blob:) streams, same-origin URLs, or CORS-enabled elements.
    */
@@ -52,10 +43,7 @@ export class SyncedAudioDelay {
   async syncDelay(delayMs) {
     this.desiredDelayMs = Math.max(0, Math.min(1000, Number(delayMs) || 0));
     if (this.hasFailed) return false;
-    if (!this.isAudioRouteSafe()) {
-      this.hasFailed = true;
-      return false;
-    }
+    if (!this.isAudioRouteSafe()) return false;
 
     if (!this.audioContext) {
       const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -66,7 +54,12 @@ export class SyncedAudioDelay {
       try {
         this.audioContext = new AudioCtx({ latencyHint: 'playback' });
       } catch {
-        this.audioContext = new AudioCtx();
+        try {
+          this.audioContext = new AudioCtx();
+        } catch {
+          this.hasFailed = true;
+          return false;
+        }
       }
       this.audioContext.addEventListener('statechange', () => {
         if (this.audioContext?.state === 'interrupted') {
@@ -78,48 +71,61 @@ export class SyncedAudioDelay {
     }
 
     if (this.audioContext.state === 'suspended' || this.audioContext.state === 'interrupted') {
+      // A suspended context can wait indefinitely for user activation.
+      // Keep just one resume request while video frames keep arriving.
+      if (this.resuming) return false;
+      this.resuming = true;
       try {
         await this.audioContext.resume();
       } catch {
-        // Still suspended prior to user gesture.
+        return false;
+      } finally {
+        this.resuming = false;
       }
     }
 
-    if (this.audioContext.state !== 'running') {
+    if (this.audioContext?.state !== 'running') {
       return false;
     }
 
     if (!this.isAttached) {
       try {
+        this.output = this.audioContext.createGain();
+        this.output.connect(this.audioContext.destination);
         this.sourceNode = this.audioContext.createMediaElementSource(this.video);
-        this.delayNode = this.audioContext.createDelay(SyncedAudioDelay.MAX_DELAY_SECONDS);
-        this.sourceNode.connect(this.delayNode);
-        this.delayNode.connect(this.audioContext.destination);
         this.isAttached = true;
       } catch {
         this.hasFailed = true;
         return false;
       }
     }
-
-    if (this.delayNode && this.audioContext && this.lastAppliedDelayMs !== this.desiredDelayMs) {
-      const targetSeconds = Math.min(SyncedAudioDelay.MAX_DELAY_SECONDS - 0.1, this.desiredDelayMs / 1000);
-      this.delayNode.delayTime.setTargetAtTime(targetSeconds, this.audioContext.currentTime, 0.015);
-      this.lastAppliedDelayMs = this.desiredDelayMs;
-    }
+    this.applyDelay(this.desiredDelayMs);
     return true;
   }
 
-  /**
-   * Sets the audio delay back to zero milliseconds without tearing down the connected audio graph.
-   * Called when buffer sync is turned off or the extension is paused.
-   */
+  // Never modulate a playing delay line. A moving read head bends pitch.
+  // A fresh line also prevents pre-seek audio leaking into the next scene.
+  applyDelay(ms) {
+    if (!this.isAttached || this.lastAppliedDelayMs === ms) return;
+    const ctx = this.audioContext;
+    const next = ctx.createDelay(SyncedAudioDelay.MAX_DELAY_SECONDS);
+    next.delayTime.value = ms / 1000;
+    this.delayNode?.disconnect();
+    this.sourceNode.disconnect();
+    this.sourceNode.connect(next);
+    next.connect(this.output);
+    this.delayNode = next;
+    this.lastAppliedDelayMs = ms;
+    const gain = this.output.gain;
+    gain.cancelScheduledValues(ctx.currentTime);
+    gain.setValueAtTime(0, ctx.currentTime);
+    gain.setValueAtTime(0, ctx.currentTime + ms / 1000);
+    gain.linearRampToValueAtTime(1, ctx.currentTime + ms / 1000 + 0.008);
+  }
+
   bypass() {
     this.desiredDelayMs = 0;
-    if (this.delayNode && this.audioContext && this.audioContext.state === 'running' && this.lastAppliedDelayMs !== 0) {
-      this.delayNode.delayTime.setTargetAtTime(0, this.audioContext.currentTime, 0.01);
-      this.lastAppliedDelayMs = 0;
-    }
+    this.applyDelay(0);
   }
 
   /**
@@ -135,7 +141,7 @@ export class SyncedAudioDelay {
         return;
       }
     }
-    if (this.audioContext.state === 'running') {
+    if (this.audioContext?.state === 'running') {
       document.removeEventListener('pointerdown', this.boundResume, { capture: true });
       document.removeEventListener('keydown', this.boundResume, { capture: true });
       await this.syncDelay(this.desiredDelayMs);
@@ -149,10 +155,10 @@ export class SyncedAudioDelay {
   dispose() {
     document.removeEventListener('pointerdown', this.boundResume, { capture: true });
     document.removeEventListener('keydown', this.boundResume, { capture: true });
-    this.bypass();
     try {
       this.sourceNode?.disconnect();
       this.delayNode?.disconnect();
+      this.output?.disconnect();
       this.audioContext?.close();
     } catch {
       // Ignore already-closed audio context errors.

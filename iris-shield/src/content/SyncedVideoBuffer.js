@@ -1,3 +1,5 @@
+import { matchEyes } from './matchEyes.js';
+import { EyeVisibility } from './EyeVisibility.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
 import { IrisEyeRenderer } from '../shared/IrisEyeRenderer.js';
 import { DebugOverlayRenderer } from '../shared/DebugOverlayRenderer.js';
@@ -7,9 +9,10 @@ import { DebugOverlayRenderer } from '../shared/DebugOverlayRenderer.js';
  */
 export class SyncedVideoBuffer {
   static MAX_BUFFER_FRAMES = 44;
-  static MAX_HISTORY_SAMPLES = 36;
+  static MAX_HISTORY_SAMPLES = 120;
   static MAX_INTERPOLATION_LINK = 0.22;
-  static MAX_CARRY_FORWARD_MS = 800;
+  static MAX_CARRY_FORWARD_MS = 125;
+  static MAX_FRAME_AGE_MS = 200;
 
   /**
    * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
@@ -23,7 +26,8 @@ export class SyncedVideoBuffer {
     this.context = null;
     this.resizeObserver = null;
     this.isVisibleOnScreen = false;
-    this.isCapturing = false;
+    this.capture = null;
+    this.visibility = new EyeVisibility();
   }
 
   /**
@@ -31,8 +35,10 @@ export class SyncedVideoBuffer {
    * Guards against overlapping async copies and closes evicted bitmaps immediately.
    */
   async pushCurrentFrame(capturedAt, renderDimension = 0) {
-    if (!this.video?.videoWidth || !this.video?.videoHeight || this.isCapturing) return;
-    this.isCapturing = true;
+    if (!this.video?.videoWidth || !this.video?.videoHeight) return;
+    if (this.capture && capturedAt - this.capture.at < 500) return;
+    const token = { at: capturedAt };
+    this.capture = token;
     try {
       const vw = this.video.videoWidth;
       const vh = this.video.videoHeight;
@@ -48,13 +54,18 @@ export class SyncedVideoBuffer {
             resizeHeight: targetH,
             resizeQuality: 'medium',
           });
-        } catch {
+        } catch (error) {
+          if (this.capture !== token || error?.name === 'SecurityError') throw error;
           frameHandle = await createImageBitmap(this.video);
         }
       } else {
         frameHandle = await createImageBitmap(this.video);
       }
 
+      if (this.capture !== token) {
+        frameHandle.close();
+        return;
+      }
       this.frames.push({
         handle: frameHandle,
         capturedAt,
@@ -66,8 +77,10 @@ export class SyncedVideoBuffer {
         const evicted = this.frames.shift();
         evicted?.handle?.close();
       }
+    } catch (error) {
+      if (this.capture === token) throw error;
     } finally {
-      this.isCapturing = false;
+      if (this.capture === token) this.capture = null;
     }
   }
 
@@ -98,11 +111,15 @@ export class SyncedVideoBuffer {
     debugHideMasks = false,
     renderDimension = 0,
   } = {}) {
-    if (!this.frames.length) return false;
-
     const targetTime = now - delayMs;
-    const entry = this.pickFrameForTime(targetTime);
-    if (!entry) return false;
+    // During initial fill, present the first frame until its audio is due.
+    const first = this.frames[0];
+    const warmingUp = first && targetTime < first.capturedAt && now - first.capturedAt <= delayMs;
+    const entry = warmingUp ? first : this.pickFrameForTime(targetTime);
+    if (!entry || targetTime - entry.capturedAt > SyncedVideoBuffer.MAX_FRAME_AGE_MS) {
+      this.hideCanvas();
+      return false;
+    }
 
     this.ensureCanvasOverlay();
     this.syncCanvasLayout();
@@ -120,7 +137,14 @@ export class SyncedVideoBuffer {
 
     const { masks, debugFaces } = this.getMasksForTimestamp(entry.capturedAt);
     if (!(debugOverlay && debugHideMasks)) {
-      this.drawMasksOnFrame(masks, targetW, targetH, { maskOpacity, borderFade });
+      // Reuse the visibility decision when a display refresh repeats this frame.
+      const latest = this.analyzedHistory.at(-1);
+      if (entry.analysis !== latest || !entry.visibleMasks) {
+        entry.analysis = latest;
+        entry.visibleMasks = this.visibility.filter(entry.handle, masks, entry.width, entry.height);
+      }
+      const visible = entry.visibleMasks;
+      this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade });
     }
     if (debugOverlay && debugFaces.length > 0) {
       DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
@@ -157,6 +181,12 @@ export class SyncedVideoBuffer {
       }
     }
 
+    // With two reliable samples, interpolate through slow inference instead
+    // of freezing or dropping the masks in the middle of the interval.
+    if (!before || !after || after.capturedAt - before.capturedAt > 400) {
+      if (before && timestamp - before.capturedAt > SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) before = null;
+      if (after && after.capturedAt - timestamp > SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) after = null;
+    }
     if (before && after) {
       if (before === after || after.capturedAt === before.capturedAt) {
         return { masks: before.masks, debugFaces: before.debugFaces };
@@ -168,14 +198,8 @@ export class SyncedVideoBuffer {
       };
     }
 
-    if (before) {
-      if (timestamp - before.capturedAt <= SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) {
-        return { masks: before.masks, debugFaces: before.debugFaces };
-      }
-      return { masks: [], debugFaces: [] };
-    }
-
-    return { masks: after.masks, debugFaces: after.debugFaces };
+    const nearest = before ?? after;
+    return { masks: nearest?.masks ?? [], debugFaces: nearest?.debugFaces ?? [] };
   }
 
   /**
@@ -187,28 +211,17 @@ export class SyncedVideoBuffer {
     if (!nextMasks.length) return alpha < 0.5 ? prevMasks : [];
 
     const t = Math.min(1, Math.max(0, alpha));
-    const usedNext = new Set();
+    const matches = matchEyes(prevMasks, nextMasks, SyncedVideoBuffer.MAX_INTERPOLATION_LINK);
+    const usedNext = new Set(matches.values());
     const interpolated = [];
 
     for (const prev of prevMasks) {
-      let bestIdx = -1;
-      let bestDist = SyncedVideoBuffer.MAX_INTERPOLATION_LINK;
-      for (let i = 0; i < nextMasks.length; i++) {
-        if (usedNext.has(i)) continue;
-        const dist = Math.hypot(nextMasks[i].cx - prev.cx, nextMasks[i].cy - prev.cy);
-        if (dist <= bestDist) {
-          bestDist = dist;
-          bestIdx = i;
-        }
-      }
-
-      if (bestIdx < 0) {
+      const next = matches.get(prev);
+      if (!next) {
         if (t < 0.5) interpolated.push(prev);
         continue;
       }
 
-      usedNext.add(bestIdx);
-      const next = nextMasks[bestIdx];
       const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === next.eyelidPolygon.length
         ? prev.eyelidPolygon.map(([px, py], idx) => [
             px + (next.eyelidPolygon[idx][0] - px) * t,
@@ -227,7 +240,7 @@ export class SyncedVideoBuffer {
     }
 
     for (let i = 0; i < nextMasks.length; i++) {
-      if (!usedNext.has(i) && t >= 0.5) {
+      if (!usedNext.has(nextMasks[i]) && t >= 0.5) {
         interpolated.push(nextMasks[i]);
       }
     }
@@ -237,11 +250,11 @@ export class SyncedVideoBuffer {
 
   /**
    * Selects the buffered frame closest to targetTime without exceeding it when earlier frames exist.
-   * Falls back to the oldest available frame during initial buffer fill.
+   * Returns null until the first frame is due.
    */
   pickFrameForTime(targetTime) {
     if (this.frames.length === 0) return null;
-    let chosen = this.frames[0];
+    let chosen = null;
     for (const entry of this.frames) {
       if (entry.capturedAt <= targetTime) {
         chosen = entry;
@@ -339,6 +352,7 @@ export class SyncedVideoBuffer {
    * Called on pause, seek, disable, or source change.
    */
   flush() {
+    this.capture = null;
     for (const entry of this.frames) {
       entry?.handle?.close();
     }

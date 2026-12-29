@@ -1,3 +1,4 @@
+import { EyeVisibility } from './EyeVisibility.js';
 import { MediaTarget } from './MediaTarget.js';
 import { IrisMotionPredictor } from './IrisMotionPredictor.js';
 import { TemporalIrisSmoother } from './TemporalIrisSmoother.js';
@@ -22,7 +23,10 @@ export class VideoMediaTarget extends MediaTarget {
     this.audioDelay = new SyncedAudioDelay(element);
     this.videoBuffer = new SyncedVideoBuffer(element);
     this.isBufferRenderingActive = false;
-    this.avgInferenceMs = 80;
+    this.visibility = new EyeVisibility();
+    this.generation = 0;
+    this.displayDelay = 0;
+    this.lastDisplayAt = 0;
     this.lastInferenceAt = 0;
     this.lastBufferPushAt = 0;
     this.frameHandle = 0;
@@ -30,20 +34,27 @@ export class VideoMediaTarget extends MediaTarget {
     this.usesVideoFrameCallback = typeof element.requestVideoFrameCallback === 'function';
     this.isLoopRunning = false;
 
-    this.boundTriggerSingle = () => {
+    this.boundReset = () => {
+      this.generation++;
       this.smoother.reset();
-      this.motionPredictor.resetMotion();
+      this.motionPredictor.updateSample([], 0);
       this.videoBuffer.flush();
-      this.setBufferRenderingActive(false);
+      this.useLiveVideo();
+      this.applyAnalysisResult([], 0, []);
+    };
+    this.boundTriggerSingle = () => {
+      this.boundReset();
+      const settings = this.callbacks.getSettings();
+      if (this.isLoopRunning && settings.videoBufferSync) {
+        this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
+      }
       this.requestSingleSample();
+      this.ensureLoopRunning();
     };
     this.boundOnPlay = () => this.ensureLoopRunning();
     this.boundOnPauseOrEnd = () => {
-      this.motionPredictor.resetMotion();
       this.stopLoop();
-      this.videoBuffer.flush();
-      this.audioDelay.bypass();
-      this.setBufferRenderingActive(false);
+      this.boundReset();
       this.requestSingleSample();
     };
   }
@@ -57,6 +68,8 @@ export class VideoMediaTarget extends MediaTarget {
     this.element.addEventListener('playing', this.boundOnPlay);
     this.element.addEventListener('pause', this.boundOnPauseOrEnd);
     this.element.addEventListener('ended', this.boundOnPauseOrEnd);
+    this.element.addEventListener('seeking', this.boundReset);
+    this.element.addEventListener('emptied', this.boundReset);
     this.element.addEventListener('seeked', this.boundTriggerSingle);
     this.element.addEventListener('loadeddata', this.boundTriggerSingle);
     this.element.addEventListener('loadedmetadata', this.boundTriggerSingle);
@@ -75,8 +88,7 @@ export class VideoMediaTarget extends MediaTarget {
     const settings = this.callbacks.getSettings();
     if (!settings.videoBufferSync) {
       this.videoBuffer.flush();
-      this.audioDelay.bypass();
-      this.setBufferRenderingActive(false);
+      this.useLiveVideo();
     } else if (!this.element.paused && this.isVisible) {
       this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
     }
@@ -96,6 +108,8 @@ export class VideoMediaTarget extends MediaTarget {
     this.element.removeEventListener('playing', this.boundOnPlay);
     this.element.removeEventListener('pause', this.boundOnPauseOrEnd);
     this.element.removeEventListener('ended', this.boundOnPauseOrEnd);
+    this.element.removeEventListener('seeking', this.boundReset);
+    this.element.removeEventListener('emptied', this.boundReset);
     this.element.removeEventListener('seeked', this.boundTriggerSingle);
     this.element.removeEventListener('loadeddata', this.boundTriggerSingle);
     this.element.removeEventListener('loadedmetadata', this.boundTriggerSingle);
@@ -115,9 +129,7 @@ export class VideoMediaTarget extends MediaTarget {
     super.setVisible(visible);
     if (!visible) {
       this.stopLoop();
-      this.videoBuffer.flush();
-      this.audioDelay.bypass();
-      this.setBufferRenderingActive(false);
+      this.boundReset();
       return;
     }
     if (!this.element.paused) {
@@ -164,12 +176,9 @@ export class VideoMediaTarget extends MediaTarget {
     this.callbacks.onMasksUpdated(false);
   }
 
-  /**
-   * Computes effective buffer delay clamped to keep delayed frames safely behind measured AI inference latency.
-   * Prevents delayed frames from outrunning inference up to the 1000 ms maximum buffer limit.
-   */
+  // Keep the audio clock independent of per-frame inference jitter.
   getEffectiveDelayMs(settings) {
-    return Math.max(settings.videoBufferDelayMs, Math.min(1000, Math.round(this.avgInferenceMs + 35)));
+    return Math.max(80, Math.min(1000, settings.videoBufferDelayMs ?? 300));
   }
 
   /**
@@ -181,7 +190,9 @@ export class VideoMediaTarget extends MediaTarget {
       && !this.element.paused
       && !this.element.ended
       && Boolean(this.callbacks.getSettings().motionCompensation);
-    return this.motionPredictor.getPredictedMasks(now, enabled);
+    if (!this.element.paused && now - this.motionPredictor.capturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
+    const masks = this.motionPredictor.getPredictedMasks(now, enabled);
+    return this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
   }
 
   /**
@@ -194,7 +205,7 @@ export class VideoMediaTarget extends MediaTarget {
 
     this.isLoopRunning = true;
     const settings = this.callbacks.getSettings();
-    if (settings.videoBufferSync) {
+    if (settings.videoBufferSync && !this.element.matches(':fullscreen') && document.pictureInPictureElement !== this.element) {
       this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
     }
     this.scheduleNextTick();
@@ -227,28 +238,24 @@ export class VideoMediaTarget extends MediaTarget {
    */
   scheduleNextTick() {
     if (!this.isLoopRunning || this.isDisposed) return;
-    const onTick = async () => {
+    const onTick = () => {
       this.frameHandle = 0;
       if (!this.isLoopRunning || this.isDisposed) return;
 
+      const capturedAt = performance.now();
       const settings = this.callbacks.getSettings();
-      if (settings.videoBufferSync && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
-        const now = performance.now();
-        const minPushGap = this.getEffectiveDelayMs(settings) >= 600 ? 28 : 0;
+      if (settings.videoBufferSync && !this.element.seeking && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
+        const now = capturedAt;
+        const minPushGap = this.getEffectiveDelayMs(settings) / (SyncedVideoBuffer.MAX_BUFFER_FRAMES - 3);
         if (now - this.lastBufferPushAt >= minPushGap) {
           this.lastBufferPushAt = now;
-          try {
-            await this.videoBuffer.pushCurrentFrame(now, settings.videoRenderDimension);
-          } catch (error) {
-            if (error?.name === 'SecurityError') {
-              this.markProtectedStream();
-              return;
-            }
-          }
+          this.videoBuffer.pushCurrentFrame(now, settings.videoRenderDimension).catch((error) => {
+            if (!this.isDisposed && error?.name === 'SecurityError') this.markProtectedStream();
+          });
         }
       }
 
-      this.sampleCurrentFrameIfDue();
+      this.sampleCurrentFrameIfDue(capturedAt);
 
       if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
         this.scheduleNextTick();
@@ -268,6 +275,26 @@ export class VideoMediaTarget extends MediaTarget {
     }
   }
 
+  useLiveVideo() {
+    this.missingSince = null;
+    this.displayDelay = 0;
+    this.lastDisplayAt = 0;
+    this.videoBuffer.hideCanvas();
+    this.audioDelay.bypass();
+    this.setBufferRenderingActive(false);
+  }
+
+  // Start at the configured delay. Only slew video for a manual slider change.
+  advanceDelay(now, desired) {
+    if (this.lastDisplayAt === 0) this.displayDelay = desired;
+    const elapsed = this.lastDisplayAt ? Math.max(0, now - this.lastDisplayAt) : 0;
+    this.lastDisplayAt = now;
+    const step = Math.min(12, elapsed * 0.2);
+
+    this.displayDelay += Math.max(-step, Math.min(step, desired - this.displayDelay));
+    return this.displayDelay;
+  }
+
   /**
    * Schedules smooth 60 FPS Shadow-DOM repaints during playback for buffer sync or motion prediction.
    * Ensures delayed video frames and predicted iris circles animate smoothly between inferences.
@@ -282,32 +309,44 @@ export class VideoMediaTarget extends MediaTarget {
       const canUseBuffer = settings.videoBufferSync
         && !this.isProtected
         && !this.element.matches(':fullscreen')
-        && document.pictureInPictureElement !== this.element
-        && this.audioDelay.isReadyForVideoDelay();
+        && document.pictureInPictureElement !== this.element;
 
+      let rendered = false;
       if (canUseBuffer) {
-        const delayMs = this.getEffectiveDelayMs(settings);
-        this.audioDelay.syncDelay(delayMs);
-        const rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
-          maskOpacity: settings.maskOpacity,
-          borderFade: settings.irisEdgeFade,
-          debugOverlay: settings.debugOverlay,
-          debugShowBoxes: settings.debugShowBoxes,
-          debugShowFaceMesh: settings.debugShowFaceMesh,
-          debugShowEyes: settings.debugShowEyes,
-          debugShowIrises: settings.debugShowIrises,
-          debugHideMasks: settings.debugHideMasks,
-          renderDimension: settings.videoRenderDimension,
-        });
-        this.setBufferRenderingActive(rendered);
-      } else {
-        this.videoBuffer.hideCanvas();
-        this.setBufferRenderingActive(false);
-        if (this.masks.length > 0 && settings.motionCompensation) {
-          this.callbacks.onMasksUpdated(false);
+        const delayMs = this.advanceDelay(now, this.getEffectiveDelayMs(settings));
+        try {
+          rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
+            maskOpacity: settings.maskOpacity,
+            borderFade: settings.irisEdgeFade,
+            debugOverlay: settings.debugOverlay,
+            debugShowBoxes: settings.debugShowBoxes,
+            debugShowFaceMesh: settings.debugShowFaceMesh,
+            debugShowEyes: settings.debugShowEyes,
+            debugShowIrises: settings.debugShowIrises,
+            debugHideMasks: settings.debugHideMasks,
+            renderDimension: settings.videoRenderDimension,
+          });
+        } catch {
+          // A lost canvas or invalid bitmap must never leave a frozen overlay.
+          this.videoBuffer.flush();
         }
       }
-
+      if (rendered) {
+        this.missingSince = null;
+        if (!this.isBufferRenderingActive) this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
+        this.setBufferRenderingActive(true);
+      } else {
+        // A missing frame must not restart the delay ramp on every refresh.
+        if (canUseBuffer) {
+          this.videoBuffer.hideCanvas();
+          this.missingSince ??= now;
+          if (now - this.missingSince > 250) this.audioDelay.bypass();
+          this.setBufferRenderingActive(false);
+        } else {
+          this.useLiveVideo();
+        }
+        if (this.masks.length) this.callbacks.onMasksUpdated(false);
+      }
       if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
         this.scheduleDisplayTick();
       }
@@ -320,7 +359,7 @@ export class VideoMediaTarget extends MediaTarget {
    */
   async requestSingleSample() {
     if (this.isDisposed || this.isProtected || !this.isVisible) return;
-    this.lastInferenceAt = 0;
+    this.lastInferenceAt = -Infinity;
     await this.sampleCurrentFrameIfDue();
   }
 
@@ -328,14 +367,14 @@ export class VideoMediaTarget extends MediaTarget {
    * Captures and analyzes the current video frame when throttling and readiness conditions are met.
    * Feeds TemporalIrisSmoother, IrisMotionPredictor, and SyncedVideoBuffer with exact timestamps.
    */
-  async sampleCurrentFrameIfDue() {
+  async sampleCurrentFrameIfDue(capturedAt = performance.now()) {
     if (this.isDisposed || this.isProtected || this.isAnalyzing || !this.isVisible) return;
-    if (this.element.readyState < 2 || !this.hasAnalyzableSize()) return;
+    if (this.element.seeking || this.element.readyState < 2 || !this.hasAnalyzableSize()) return;
 
     const intervalMs = this.callbacks.getSettings().videoIntervalMs ?? 16;
-    const capturedAt = performance.now();
     if (capturedAt - this.lastInferenceAt < intervalMs) return;
 
+    const generation = this.generation;
     this.isAnalyzing = true;
     this.lastInferenceAt = capturedAt;
     try {
@@ -345,10 +384,9 @@ export class VideoMediaTarget extends MediaTarget {
         mediaId: this.mediaId,
         maxInferenceDimension: this.getMaxInferenceDimension(),
       });
-      if (!this.isDisposed) {
-        const roundTripMs = performance.now() - capturedAt;
-        this.avgInferenceMs = this.avgInferenceMs * 0.7 + roundTripMs * 0.3;
+      if (!this.isDisposed && !this.isProtected && generation === this.generation) {
         this.videoBuffer.attachAnalysisResult(capturedAt, masks, debugFaces);
+        if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
         const smoothed = this.smoother.update(masks, performance.now());
         this.motionPredictor.updateSample(smoothed, capturedAt);
         this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces);
@@ -359,6 +397,7 @@ export class VideoMediaTarget extends MediaTarget {
       }
     } finally {
       this.isAnalyzing = false;
+      if (generation !== this.generation) this.requestSingleSample();
     }
   }
 

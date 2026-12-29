@@ -1,0 +1,17 @@
+{
+  "name": "iris-shield",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Privacy browser extension that detects female faces locally and blacks out irises in images and videos.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@vladmandic/human": "^3.3.6"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

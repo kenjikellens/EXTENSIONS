@@ -1,0 +1,361 @@
+import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
+import { IrisEyeRenderer } from '../shared/IrisEyeRenderer.js';
+import { DebugOverlayRenderer } from '../shared/DebugOverlayRenderer.js';
+
+/**
+ * Buffers non-blocking ImageBitmap frames and renders delayed video + interpolated masks behind player controls.
+ */
+export class SyncedVideoBuffer {
+  static MAX_BUFFER_FRAMES = 44;
+  static MAX_HISTORY_SAMPLES = 36;
+  static MAX_INTERPOLATION_LINK = 0.22;
+  static MAX_CARRY_FORWARD_MS = 800;
+
+  /**
+   * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
+   * Uses SmoothFrames-style sibling placement so YouTube controls render above without a bottom seam.
+   */
+  constructor(videoElement = null) {
+    this.video = videoElement;
+    this.frames = [];
+    this.analyzedHistory = [];
+    this.canvas = null;
+    this.context = null;
+    this.resizeObserver = null;
+    this.isVisibleOnScreen = false;
+    this.isCapturing = false;
+  }
+
+  /**
+   * Copies the current video frame via createImageBitmap bounded to renderDimension to prevent VRAM stalls.
+   * Guards against overlapping async copies and closes evicted bitmaps immediately.
+   */
+  async pushCurrentFrame(capturedAt, renderDimension = 0) {
+    if (!this.video?.videoWidth || !this.video?.videoHeight || this.isCapturing) return;
+    this.isCapturing = true;
+    try {
+      const vw = this.video.videoWidth;
+      const vh = this.video.videoHeight;
+      const maxDim = renderDimension === 0 ? 1920 : Math.max(360, Number(renderDimension) || 1920);
+      const scale = Math.min(1, maxDim / Math.max(vw, vh));
+      const targetW = Math.max(1, Math.round(vw * scale));
+      const targetH = Math.max(1, Math.round(vh * scale));
+      let frameHandle;
+      if (scale < 0.99) {
+        try {
+          frameHandle = await createImageBitmap(this.video, {
+            resizeWidth: targetW,
+            resizeHeight: targetH,
+            resizeQuality: 'medium',
+          });
+        } catch {
+          frameHandle = await createImageBitmap(this.video);
+        }
+      } else {
+        frameHandle = await createImageBitmap(this.video);
+      }
+
+      this.frames.push({
+        handle: frameHandle,
+        capturedAt,
+        width: frameHandle.width || vw,
+        height: frameHandle.height || vh,
+      });
+
+      while (this.frames.length > SyncedVideoBuffer.MAX_BUFFER_FRAMES) {
+        const evicted = this.frames.shift();
+        evicted?.handle?.close();
+      }
+    } finally {
+      this.isCapturing = false;
+    }
+  }
+
+  /**
+   * Records a completed AI inference sample in chronological history for per-frame interpolation.
+   * Trims old history entries beyond MAX_HISTORY_SAMPLES to keep memory constant.
+   */
+  attachAnalysisResult(capturedAt, masks, debugFaces = []) {
+    this.analyzedHistory.push({ capturedAt, masks: masks ?? [], debugFaces: debugFaces ?? [] });
+    this.analyzedHistory.sort((a, b) => a.capturedAt - b.capturedAt);
+    while (this.analyzedHistory.length > SyncedVideoBuffer.MAX_HISTORY_SAMPLES) {
+      this.analyzedHistory.shift();
+    }
+  }
+
+  /**
+   * Renders the delayed frame matching (now - delayMs) and its interpolated iris masks onto the sibling canvas.
+   * Respects selective debug layers and optional mask hiding while calibrating dots on bare eyes.
+   */
+  renderDelayedFrame(now, delayMs, {
+    maskOpacity = 1,
+    debugOverlay = false,
+    debugShowBoxes = true,
+    debugShowFaceMesh = true,
+    debugShowEyes = true,
+    debugShowIrises = true,
+    debugHideMasks = false,
+    renderDimension = 0,
+  } = {}) {
+    if (!this.frames.length) return false;
+
+    const targetTime = now - delayMs;
+    const entry = this.pickFrameForTime(targetTime);
+    if (!entry) return false;
+
+    this.ensureCanvasOverlay();
+    this.syncCanvasLayout();
+
+    const maxRenderDim = renderDimension === 0 ? 2560 : Math.max(360, Number(renderDimension) || 1920);
+    const scale = Math.min(1, maxRenderDim / Math.max(entry.width, entry.height));
+    const targetW = Math.max(1, Math.round(entry.width * scale));
+    const targetH = Math.max(1, Math.round(entry.height * scale));
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+
+    this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
+
+    const { masks, debugFaces } = this.getMasksForTimestamp(entry.capturedAt);
+    if (!(debugOverlay && debugHideMasks)) {
+      this.drawMasksOnFrame(masks, targetW, targetH, maskOpacity);
+    }
+    if (debugOverlay && debugFaces.length > 0) {
+      DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
+        showBoxes: debugShowBoxes,
+        showFaceMesh: debugShowFaceMesh,
+        showEyes: debugShowEyes,
+        showIrises: debugShowIrises,
+        minLabelY: 0,
+        fontSize: 12,
+        dotScale: 1,
+      });
+    }
+
+    this.showCanvas();
+    this.pruneConsumedFrames(entry.capturedAt - 120);
+    return true;
+  }
+
+  /**
+   * Computes exact or linearly interpolated iris masks and debug faces for any buffered frame timestamp.
+   * Ensures intermediate frames between AI inferences receive smooth, continuous iris coverage.
+   */
+  getMasksForTimestamp(timestamp) {
+    const history = this.analyzedHistory;
+    if (!history.length) return { masks: [], debugFaces: [] };
+
+    let before = null;
+    let after = null;
+    for (const sample of history) {
+      if (sample.capturedAt <= timestamp) before = sample;
+      if (sample.capturedAt >= timestamp) {
+        after = sample;
+        break;
+      }
+    }
+
+    if (before && after) {
+      if (before === after || after.capturedAt === before.capturedAt) {
+        return { masks: before.masks, debugFaces: before.debugFaces };
+      }
+      const alpha = (timestamp - before.capturedAt) / (after.capturedAt - before.capturedAt);
+      return {
+        masks: this.interpolateMasks(before.masks, after.masks, alpha),
+        debugFaces: alpha < 0.5 ? before.debugFaces : after.debugFaces,
+      };
+    }
+
+    if (before) {
+      if (timestamp - before.capturedAt <= SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) {
+        return { masks: before.masks, debugFaces: before.debugFaces };
+      }
+      return { masks: [], debugFaces: [] };
+    }
+
+    return { masks: after.masks, debugFaces: after.debugFaces };
+  }
+
+  /**
+   * Linearly interpolates each iris mask from prevMasks toward its nearest match in nextMasks.
+   * Preserves matching eyelid polygons when point counts align.
+   */
+  interpolateMasks(prevMasks, nextMasks, alpha) {
+    if (!prevMasks.length) return alpha > 0.5 ? nextMasks : [];
+    if (!nextMasks.length) return alpha < 0.5 ? prevMasks : [];
+
+    const t = Math.min(1, Math.max(0, alpha));
+    const usedNext = new Set();
+    const interpolated = [];
+
+    for (const prev of prevMasks) {
+      let bestIdx = -1;
+      let bestDist = SyncedVideoBuffer.MAX_INTERPOLATION_LINK;
+      for (let i = 0; i < nextMasks.length; i++) {
+        if (usedNext.has(i)) continue;
+        const dist = Math.hypot(nextMasks[i].cx - prev.cx, nextMasks[i].cy - prev.cy);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx < 0) {
+        if (t < 0.5) interpolated.push(prev);
+        continue;
+      }
+
+      usedNext.add(bestIdx);
+      const next = nextMasks[bestIdx];
+      const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === next.eyelidPolygon.length
+        ? prev.eyelidPolygon.map(([px, py], idx) => [
+            px + (next.eyelidPolygon[idx][0] - px) * t,
+            py + (next.eyelidPolygon[idx][1] - py) * t,
+          ])
+        : (t < 0.5 ? prev.eyelidPolygon : next.eyelidPolygon);
+
+      interpolated.push(new IrisMaskGeometry({
+        cx: prev.cx + (next.cx - prev.cx) * t,
+        cy: prev.cy + (next.cy - prev.cy) * t,
+        rx: prev.rx + (next.rx - prev.rx) * t,
+        ry: prev.ry + (next.ry - prev.ry) * t,
+        rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
+        eyelidPolygon,
+      }));
+    }
+
+    for (let i = 0; i < nextMasks.length; i++) {
+      if (!usedNext.has(i) && t >= 0.5) {
+        interpolated.push(nextMasks[i]);
+      }
+    }
+
+    return interpolated;
+  }
+
+  /**
+   * Selects the buffered frame closest to targetTime without exceeding it when earlier frames exist.
+   * Falls back to the oldest available frame during initial buffer fill.
+   */
+  pickFrameForTime(targetTime) {
+    if (this.frames.length === 0) return null;
+    let chosen = this.frames[0];
+    for (const entry of this.frames) {
+      if (entry.capturedAt <= targetTime) {
+        chosen = entry;
+      } else {
+        break;
+      }
+    }
+    return chosen;
+  }
+
+  /**
+   * Closes and removes frames older than cutoffTime that have already been displayed.
+   * Keeps at least the most recent frame so pauses do not blank the buffer prematurely.
+   */
+  pruneConsumedFrames(cutoffTime) {
+    while (this.frames.length > 1 && this.frames[0].capturedAt < cutoffTime) {
+      const stale = this.frames.shift();
+      stale?.handle?.close();
+    }
+  }
+
+  /**
+   * Draws black contact-lens iris circles clipped to eyelid polygons directly onto the buffered video frame canvas.
+   * Delegates rendering to IrisEyeRenderer for consistent shading and zero spatial drift.
+   */
+  drawMasksOnFrame(masks, width, height, maskOpacity) {
+    IrisEyeRenderer.drawIrisMasks(this.context, masks, { x: 0, y: 0, width, height }, maskOpacity);
+  }
+
+  /**
+   * Creates the sibling overlay <canvas> inside the video's stacking context so player controls stay on top.
+   * Uses pointer-events: none and remains hidden until buffered frames are drawn.
+   */
+  ensureCanvasOverlay() {
+    if (this.canvas || !this.video) return;
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('data-iris-shield-video', '');
+    canvas.style.cssText = 'position:absolute;pointer-events:none;background:#000;margin:0;padding:0;border:0;max-width:none;max-height:none;display:none;';
+    this.video.parentNode?.insertBefore(canvas, this.video.nextSibling);
+
+    this.canvas = canvas;
+    this.context = canvas.getContext('2d', { alpha: false });
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.syncCanvasLayout());
+      this.resizeObserver.observe(this.video);
+    }
+  }
+
+  /**
+   * Synchronizes the buffered canvas CSS geometry, object-fit, transform, and z-index to the video element.
+   * Clips only native browser controls when video.controls is true so custom player overlays stay unobstructed.
+   */
+  syncCanvasLayout() {
+    if (!this.canvas || !this.video?.isConnected) return;
+    if (this.canvas.parentNode !== this.video.parentNode) {
+      this.video.parentNode?.insertBefore(this.canvas, this.video.nextSibling);
+    }
+    const cs = getComputedStyle(this.video);
+    const st = this.canvas.style;
+    st.left = `${this.video.offsetLeft}px`;
+    st.top = `${this.video.offsetTop}px`;
+    st.width = `${this.video.offsetWidth}px`;
+    st.height = `${this.video.offsetHeight}px`;
+    st.objectFit = cs.objectFit;
+    st.objectPosition = cs.objectPosition;
+    st.transform = cs.transform === 'none' ? '' : cs.transform;
+    st.transformOrigin = cs.transformOrigin;
+    st.borderRadius = cs.borderRadius;
+    st.zIndex = cs.zIndex === 'auto' ? '' : cs.zIndex;
+    st.clipPath = this.video.controls ? 'inset(0 0 52px 0)' : 'none';
+  }
+
+  /**
+   * Reveals the buffered video canvas over the video element.
+   * Avoids redundant style mutations when already visible.
+   */
+  showCanvas() {
+    if (!this.canvas || this.isVisibleOnScreen) return;
+    this.canvas.style.display = 'block';
+    this.isVisibleOnScreen = true;
+  }
+
+  /**
+   * Hides the buffered video canvas so the underlying native video frame shows directly.
+   * Used when buffer sync is disabled, paused, or cleared after seeking.
+   */
+  hideCanvas() {
+    if (!this.canvas || !this.isVisibleOnScreen) return;
+    this.canvas.style.display = 'none';
+    this.isVisibleOnScreen = false;
+  }
+
+  /**
+   * Closes every buffered ImageBitmap and clears history without removing the canvas element.
+   * Called on pause, seek, disable, or source change.
+   */
+  flush() {
+    for (const entry of this.frames) {
+      entry?.handle?.close();
+    }
+    this.frames = [];
+    this.analyzedHistory = [];
+    this.hideCanvas();
+  }
+
+  /**
+   * Releases all buffered ImageBitmaps, ResizeObserver, and removes the sibling canvas from the DOM.
+   * Called when VideoMediaTarget is disposed.
+   */
+  dispose() {
+    this.flush();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.canvas?.remove();
+    this.canvas = null;
+    this.context = null;
+  }
+}

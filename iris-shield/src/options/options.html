@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Iris Shield — Geavanceerde opties</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="page">
+    <header class="page-header">
+      <div>
+        <h1 class="page-title">Iris Shield — Geavanceerde opties</h1>
+        <p class="page-subtitle">Pas detectiedrempels, irisgrootte, videofrequentie en diagnose aan. Alle wijzigingen worden direct lokaal toegepast.</p>
+      </div>
+      <button id="reset-defaults" class="secondary-button" type="button">Standaardwaarden herstellen</button>
+    </header>
+
+    <section class="status-banner" aria-label="Engine status">
+      <span id="engine-status-text">Engine-status laden...</span>
+    </section>
+
+    <div class="sections-grid">
+      <section class="card" aria-labelledby="heading-detection">
+        <h2 id="heading-detection" class="card-title">Detectie en zekerheid</h2>
+
+        <div class="field">
+          <label class="field-label" for="mask-mode">Maskeermodus</label>
+          <select id="mask-mode" class="select-input">
+            <option value="female">Alleen vrouwelijke gezichten</option>
+            <option value="all">Alle gedetecteerde gezichten</option>
+          </select>
+          <p class="field-hint">Kies "Alle gedetecteerde gezichten" als je ook bij twijfelgevallen altijd zwarting wilt.</p>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="female-confidence">Minimale zekerheid vrouwelijk gezicht</label>
+            <output id="female-confidence-out" class="field-value" for="female-confidence">45%</output>
+          </div>
+          <input id="female-confidence" class="range-input" type="range" min="5" max="95" step="5">
+          <p class="field-hint">Lager pakt meer vrouwelijke gezichten (ook bij zijprofiel of lagere resolutie); hoger is strenger.</p>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="detector-confidence">Gezichtsdetectie-drempel</label>
+            <output id="detector-confidence-out" class="field-value" for="detector-confidence">25%</output>
+          </div>
+          <input id="detector-confidence" class="range-input" type="range" min="10" max="90" step="5">
+          <p class="field-hint">Lager vindt kleinere of gedeeltelijk zichtbare gezichten in drukke video's.</p>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="inference-dimension">Analyse-resolutie (foto's)</label>
+          <select id="inference-dimension" class="select-input">
+            <option value="360">360 px (Ultrasnel)</option>
+            <option value="480">480 px (Zeer snel)</option>
+            <option value="640">640 px (Snel)</option>
+            <option value="800">800 px (Standaard)</option>
+            <option value="960">960 px (Gebalanceerd)</option>
+            <option value="1280">1280 px (Hoog detail — aanbevolen)</option>
+            <option value="1600">1600 px (Extra scherp)</option>
+            <option value="1920">1920 px (Full HD detail)</option>
+            <option value="0">Origineel (volledige resolutie)</option>
+          </select>
+          <p class="field-hint">Bepaalt de AI-resolutie voor stilstaande foto's; hoger herkent kleine of verre gezichten nauwkeuriger.</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="heading-iris">
+        <h2 id="heading-iris" class="card-title">Iris-maskering</h2>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="iris-scale">Irisgrootte schaal</label>
+            <output id="iris-scale-out" class="field-value" for="iris-scale">1.08x</output>
+          </div>
+          <input id="iris-scale" class="range-input" type="range" min="0.60" max="2.20" step="0.04">
+          <p class="field-hint">Vergroot of verklein de zwarte cirkel rond de iris en pupil.</p>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="mask-opacity">Dekking van zwarting</label>
+            <output id="mask-opacity-out" class="field-value" for="mask-opacity">100%</output>
+          </div>
+          <input id="mask-opacity" class="range-input" type="range" min="30" max="100" step="5">
+        </div>
+
+        <label class="toggle-row" for="clip-eyelids">
+          <span class="toggle-copy">
+            <span class="field-label">Begrens binnen oogleden</span>
+            <span class="field-hint">Houdt de zwarte cirkel netjes binnen het geopende oog bij knipperen.</span>
+          </span>
+          <input id="clip-eyelids" class="switch-input" type="checkbox" switch>
+        </label>
+      </section>
+
+      <section class="card" aria-labelledby="heading-performance">
+        <h2 id="heading-performance" class="card-title">Video en prestaties</h2>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="video-interval">Video-analyse interval</label>
+            <output id="video-interval-out" class="field-value" for="video-interval">16 ms</output>
+          </div>
+          <input id="video-interval" class="range-input" type="range" min="0" max="64" step="2">
+          <p class="field-hint">Lager volgt snelle bewegingen met minimale vertraging; hoger bespaart GPU/batterij.</p>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="video-inference-dimension">Video-analyse resolutie (AI)</label>
+          <select id="video-inference-dimension" class="select-input">
+            <option value="360">360 px (Ultrasnel)</option>
+            <option value="480">480 px (Zeer snel)</option>
+            <option value="640">640 px (Snel — aanbevolen)</option>
+            <option value="800">800 px (Standaard)</option>
+            <option value="960">960 px (Gebalanceerd)</option>
+            <option value="1280">1280 px (Hoog detail)</option>
+            <option value="1600">1600 px (Extra scherp)</option>
+            <option value="1920">1920 px (Full HD detail)</option>
+            <option value="0">Origineel (volledige resolutie)</option>
+          </select>
+          <p class="field-hint">Zelfde schaal voor videoframes; hoger geeft nauwkeuriger oogdetail, lager draait lichter op GPU.</p>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="video-render-dimension">Video-weergaveresolutie (buffer)</label>
+          <select id="video-render-dimension" class="select-input">
+            <option value="720">720 px (HD — lichter)</option>
+            <option value="960">960 px (Gebalanceerd)</option>
+            <option value="1280">1280 px (HD+)</option>
+            <option value="1920">1920 px (Full HD)</option>
+            <option value="0">Origineel (bronkwaliteit)</option>
+          </select>
+          <p class="field-hint">Bepaalt de beeldscherpte van de gebufferde video wanneer buffer-sync aan staat.</p>
+        </div>
+
+        <label class="toggle-row" for="video-buffer-sync">
+          <span class="toggle-copy">
+            <span class="field-label">Video + audio buffer-sync (delay tegen achterlopen)</span>
+            <span class="field-hint">Buffert beeld en vertraagt audio synchroon zodat zwarte irissen exact op elk frame liggen.</span>
+          </span>
+          <input id="video-buffer-sync" class="switch-input" type="checkbox" switch>
+        </label>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="video-buffer-delay">Buffer-vertraging (delay)</label>
+            <output id="video-buffer-delay-out" class="field-value" for="video-buffer-delay">300 ms</output>
+          </div>
+          <input id="video-buffer-delay" class="range-input" type="range" min="80" max="1000" step="20">
+          <p class="field-hint">Stel de buffervertraging in zodat de AI op tijd klaar is voor elk videobeeld.</p>
+        </div>
+
+        <label class="toggle-row" for="fast-video-tracking">
+          <span class="toggle-copy">
+            <span class="field-label">Snelle video-tracking (geslacht cachen)</span>
+            <span class="field-hint">Slaat zware geslachtsherkenning over op tussenliggende frames voor 2-3x hogere videosnelheid.</span>
+          </span>
+          <input id="fast-video-tracking" class="switch-input" type="checkbox" switch>
+        </label>
+
+        <label class="toggle-row" for="motion-compensation">
+          <span class="toggle-copy">
+            <span class="field-label">Bewegingsvoorspelling en vloeiende demping</span>
+            <span class="field-hint">Voorspelt en dempt oogbewegingen op 60 fps zodat zwarte stippen niet trillen.</span>
+          </span>
+          <input id="motion-compensation" class="switch-input" type="checkbox" switch>
+        </label>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="min-element-size">Minimale media-afmeting</label>
+            <output id="min-element-size-out" class="field-value" for="min-element-size">48 px</output>
+          </div>
+          <input id="min-element-size" class="range-input" type="range" min="24" max="160" step="8">
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="backend-select">AI-rekenengine</label>
+          <select id="backend-select" class="select-input">
+            <option value="auto">Automatisch (WebGL met CPU-terugval)</option>
+            <option value="webgl">WebGL (GPU)</option>
+            <option value="cpu">CPU (Fallback)</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="heading-debug">
+        <h2 id="heading-debug" class="card-title">Diagnose en kalibratie</h2>
+
+        <label class="toggle-row" for="debug-overlay">
+          <span class="toggle-copy">
+            <span class="field-label">Toon diagnose-overlay (AI &amp; detectie)</span>
+            <span class="field-hint">Toont uitsluitend echte coördinaten rechtstreeks uit de BlazeFace-, FaceMesh- en Iris-modellen.</span>
+          </span>
+          <input id="debug-overlay" class="switch-input" type="checkbox" switch>
+        </label>
+
+        <div class="debug-subtabs-wrap">
+          <span class="field-label">Snelle weergave (sub-tabs)</span>
+          <div id="debug-preset-tabs" class="debug-tablist" role="tablist" aria-label="Snelfilters voor diagnose-lagen">
+            <button type="button" role="tab" class="debug-tab" data-preset="all" aria-selected="true">Volledig</button>
+            <button type="button" role="tab" class="debug-tab" data-preset="eyes" aria-selected="false" tabindex="-1">Alleen ogen</button>
+            <button type="button" role="tab" class="debug-tab" data-preset="face" aria-selected="false" tabindex="-1">Alleen gezicht</button>
+            <button type="button" role="tab" class="debug-tab" data-preset="irises" aria-selected="false" tabindex="-1">Alleen pupillen</button>
+            <button type="button" role="tab" class="debug-tab" data-preset="detection" aria-selected="false" tabindex="-1">Detectie</button>
+          </div>
+          <p id="debug-preset-status" class="field-hint">Actief: Volledig (detectiesysteem + alle AI-punten).</p>
+        </div>
+
+        <div class="debug-layers" aria-label="Individuele AI- en detectielagen">
+          <label class="toggle-row" for="debug-show-boxes">
+            <span class="toggle-copy">
+              <span class="field-label"><span class="dot-swatch dot-swatch-box" aria-hidden="true"></span>Detectiesysteem: gezichtskaders &amp; score</span>
+              <span class="field-hint">BlazeFace + geslachtsclassificatie en zekerheidsscore per gezicht.</span>
+            </span>
+            <input id="debug-show-boxes" class="switch-input" type="checkbox" switch>
+          </label>
+
+          <label class="toggle-row" for="debug-show-facemesh">
+            <span class="toggle-copy">
+              <span class="field-label"><span class="dot-swatch dot-swatch-mesh" aria-hidden="true"></span>AI-systeem: gezichts-mesh (468 punten)</span>
+              <span class="field-hint">Volledige 3D-gezichtsgeometrie van wenkbrauwen, neus, mond en kaaklijn.</span>
+            </span>
+            <input id="debug-show-facemesh" class="switch-input" type="checkbox" switch>
+          </label>
+
+          <label class="toggle-row" for="debug-show-eyes">
+            <span class="toggle-copy">
+              <span class="field-label"><span class="dot-swatch dot-swatch-eyes" aria-hidden="true"></span>AI-systeem: oogcontouren &amp; oogleden</span>
+              <span class="field-hint">Ooglidranden die bepalen of een oog open of half gesloten is.</span>
+            </span>
+            <input id="debug-show-eyes" class="switch-input" type="checkbox" switch>
+          </label>
+
+          <label class="toggle-row" for="debug-show-irises">
+            <span class="toggle-copy">
+              <span class="field-label"><span class="dot-swatch dot-swatch-irises" aria-hidden="true"></span>AI-systeem: irissen &amp; pupillen (10 punten)</span>
+              <span class="field-hint">Ruwe pupil- en irisrandpunten direct uit het Iris-model.</span>
+            </span>
+            <input id="debug-show-irises" class="switch-input" type="checkbox" switch>
+          </label>
+
+          <label class="toggle-row" for="debug-hide-masks">
+            <span class="toggle-copy">
+              <span class="field-label">Verberg zwarte lenzen tijdens diagnose</span>
+              <span class="field-hint">Toont alleen de echte AI-dots op blote ogen om uitlijning exact te controleren.</span>
+            </span>
+            <input id="debug-hide-masks" class="switch-input" type="checkbox" switch>
+          </label>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="paused-sites">Gepauzeerde websites</label>
+          <p id="paused-sites" class="field-hint">Geen gepauzeerde websites.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

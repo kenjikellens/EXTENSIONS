@@ -1,0 +1,319 @@
+/**
+ * Represents a normalized iris circle and optional eyelid clipping polygon in 0..1 image space.
+ */
+export class IrisMaskGeometry {
+  static MIN_RADIUS_RATIO = 0.002;
+  static DEFAULT_IRIS_SCALE = 1.08;
+  static MIN_EYE_OPENNESS = 0.11;
+  static MAX_VERTICAL_PAD_RATIO = 0.18;
+
+  /**
+   * Creates an IrisMaskGeometry value object with normalized center, radii, head tilt rotation, and eyelid clip polygon.
+   * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
+   */
+  constructor({ cx, cy, rx, ry, rotationRad = 0, eyelidPolygon = [] }) {
+    this.cx = cx;
+    this.cy = cy;
+    this.rx = rx;
+    this.ry = ry;
+    this.rotationRad = Number.isFinite(rotationRad) ? rotationRad : 0;
+    this.eyelidPolygon = eyelidPolygon;
+  }
+
+  /**
+   * Extracts left and right IrisMaskGeometry instances from a Human FaceResult annotation set.
+   * Handles head tilt, perspective foreshortening on profile yaw, and skips occluded far eyes.
+   */
+  static fromFaceResult(
+    face,
+    frameWidth,
+    frameHeight,
+    { irisScale = IrisMaskGeometry.DEFAULT_IRIS_SCALE, clipToEyelids = true } = {},
+  ) {
+    if (!face?.annotations || !frameWidth || !frameHeight) return [];
+    const { annotations } = face;
+    const rawSpecs = [
+      {
+        iris: annotations.leftEyeIris,
+        upper: annotations.leftEyeUpper0,
+        lower: annotations.leftEyeLower0,
+        pose: IrisMaskGeometry.computeEyePose(annotations.leftEyeUpper0, annotations.leftEyeLower0),
+      },
+      {
+        iris: annotations.rightEyeIris,
+        upper: annotations.rightEyeUpper0,
+        lower: annotations.rightEyeLower0,
+        pose: IrisMaskGeometry.computeEyePose(annotations.rightEyeUpper0, annotations.rightEyeLower0),
+      },
+    ];
+
+    const yawRad = Math.abs(face?.rotation?.angle?.yaw ?? 0);
+    const leftW = rawSpecs[0].pose?.eyeW ?? 0;
+    const rightW = rawSpecs[1].pose?.eyeW ?? 0;
+
+    return rawSpecs
+      .map((spec, idx) => {
+        const otherW = idx === 0 ? rightW : leftW;
+        if (yawRad >= 0.72 && spec.pose && otherW > 0 && spec.pose.eyeW < otherW * 0.45) {
+          return null;
+        }
+        const widthRatioScale = otherW > 0 && spec.pose ? Math.min(1.0, spec.pose.eyeW / otherW) : 1.0;
+        const yawScale = yawRad > 0.05
+          ? Math.max(0.46, Math.min(1.0, Math.cos(yawRad * 0.85)))
+          : Math.max(0.52, widthRatioScale);
+
+        return IrisMaskGeometry.fromEyeAnnotations(
+          spec.iris,
+          spec.upper,
+          spec.lower,
+          frameWidth,
+          frameHeight,
+          { irisScale, clipToEyelids, yawScale, precomputedPose: spec.pose },
+        );
+      })
+      .filter(Boolean);
+  }
+
+  /**
+   * Builds one oriented IrisMaskGeometry from iris landmarks and eyelid contours with adaptive blink clamping.
+   * Returns null when eye contours show the eyelid is shut or when required iris landmarks are degenerate.
+   */
+  static fromEyeAnnotations(
+    irisPoints,
+    upperLidPoints,
+    lowerLidPoints,
+    frameWidth,
+    frameHeight,
+    { irisScale = IrisMaskGeometry.DEFAULT_IRIS_SCALE, clipToEyelids = true, yawScale = 1.0, precomputedPose = null } = {},
+  ) {
+    if (!Array.isArray(irisPoints) || irisPoints.length < 5) return null;
+    const [center, left, top, right, bottom] = irisPoints;
+    if (!center || !left || !top || !right || !bottom) return null;
+
+    const pose = precomputedPose ?? IrisMaskGeometry.computeEyePose(upperLidPoints, lowerLidPoints);
+    if (pose && pose.opennessRatio < IrisMaskGeometry.MIN_EYE_OPENNESS) {
+      return null;
+    }
+
+    const rawRadiusX = Math.hypot(right[0] - left[0], right[1] - left[1]) * 0.5 * irisScale;
+    const rawRadiusY = Math.hypot(bottom[0] - top[0], bottom[1] - top[1]) * 0.5 * irisScale;
+    const baseRadius = Math.max(rawRadiusX, rawRadiusY);
+
+    let radiusUPx = baseRadius;
+    let radiusVPx = baseRadius;
+    let centerX = center[0];
+    let centerY = center[1];
+    let rotationRad = pose?.rotationRad ?? 0;
+
+    let adaptivePadRatio = IrisMaskGeometry.MAX_VERTICAL_PAD_RATIO;
+    if (pose) {
+      const opennessRatio = pose.opennessRatio;
+      const tOpen = Math.min(1, Math.max(0, (opennessRatio - 0.16) / 0.14));
+      adaptivePadRatio = IrisMaskGeometry.MAX_VERTICAL_PAD_RATIO * tOpen;
+
+      const clampedCenter = IrisMaskGeometry.clampCenterInEyeSpace(center, pose);
+      centerX = clampedCenter[0];
+      centerY = clampedCenter[1];
+
+      const maxSensibleR = pose.eyeW * 0.34 * irisScale;
+      const minSensibleV = Math.max(pose.eyeH * 0.28, pose.eyeW * 0.14) * irisScale;
+      radiusVPx = Math.min(maxSensibleR, Math.max(minSensibleV, baseRadius));
+
+      const minSensibleU = Math.max(pose.eyeH * 0.22, pose.eyeW * 0.12) * irisScale;
+      const perspectiveTargetU = Math.min(radiusVPx, Math.max(rawRadiusX, radiusVPx * yawScale));
+      radiusUPx = Math.min(maxSensibleR, Math.max(minSensibleU, perspectiveTargetU));
+    }
+
+    const eyelidPolygon = clipToEyelids
+      ? IrisMaskGeometry.buildEyelidPolygon(
+          upperLidPoints,
+          lowerLidPoints,
+          frameWidth,
+          frameHeight,
+          adaptivePadRatio,
+          rotationRad,
+        )
+      : [];
+
+    const rx = Math.max(IrisMaskGeometry.MIN_RADIUS_RATIO, radiusUPx / frameWidth);
+    const ry = Math.max(IrisMaskGeometry.MIN_RADIUS_RATIO, radiusVPx / frameHeight);
+    const cx = centerX / frameWidth;
+    const cy = centerY / frameHeight;
+
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(rx) || !Number.isFinite(ry)) return null;
+
+    return new IrisMaskGeometry({ cx, cy, rx, ry, rotationRad, eyelidPolygon });
+  }
+
+  /**
+   * Projects eyelid contours onto the eye corner axis to extract roll angle, oriented size, and openness ratio.
+   * Returns null when fewer than 3 valid upper and 3 valid lower eyelid points are provided.
+   */
+  static computeEyePose(upperLidPoints, lowerLidPoints) {
+    if (!Array.isArray(upperLidPoints) || !Array.isArray(lowerLidPoints)) return null;
+    const upper = upperLidPoints.filter((pt) => Array.isArray(pt) && pt.length >= 2);
+    const lower = lowerLidPoints.filter((pt) => Array.isArray(pt) && pt.length >= 2);
+    if (upper.length < 3 || lower.length < 3) return null;
+
+    const cornerA = lower[0];
+    const cornerB = lower[lower.length - 1];
+    let axisX = cornerB[0] - cornerA[0];
+    let axisY = cornerB[1] - cornerA[1];
+    if (axisX < 0) {
+      axisX = -axisX;
+      axisY = -axisY;
+    }
+
+    const eyeW = Math.max(2, Math.hypot(axisX, axisY));
+    const rotationRad = IrisMaskGeometry.normalizeEllipseAngle(Math.atan2(axisY, axisX));
+    const cos = Math.cos(rotationRad);
+    const sin = Math.sin(rotationRad);
+    const midX = (cornerA[0] + cornerB[0]) * 0.5;
+    const midY = (cornerA[1] + cornerB[1]) * 0.5;
+
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (const [px, py] of [...upper, ...lower]) {
+      const dx = px - midX;
+      const dy = py - midY;
+      const u = dx * cos + dy * sin;
+      const v = -dx * sin + dy * cos;
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+
+    const orientedW = Math.max(2, maxU - minU);
+    const eyeH = Math.max(0.5, maxV - minV);
+    return {
+      rotationRad,
+      cos,
+      sin,
+      midX,
+      midY,
+      eyeW: Math.max(eyeW, orientedW),
+      eyeH,
+      opennessRatio: eyeH / Math.max(eyeW, orientedW),
+      minU,
+      maxU,
+      minV,
+      maxV,
+    };
+  }
+
+  /**
+   * Clamps noisy iris center landmarks strictly inside the oriented eyelid bounds in rotated eye space.
+   * Preserves exact alignment inside tilted eyes without drifting over inner/outer corners.
+   */
+  static clampCenterInEyeSpace(center, pose) {
+    const dx = center[0] - pose.midX;
+    const dy = center[1] - pose.midY;
+    const rawU = dx * pose.cos + dy * pose.sin;
+    const rawV = -dx * pose.sin + dy * pose.cos;
+
+    const padU = pose.eyeW * 0.12;
+    const u = Math.min(pose.maxU - padU, Math.max(pose.minU + padU, rawU));
+    const v = Math.min(pose.maxV, Math.max(pose.minV, rawV));
+
+    return [
+      pose.midX + u * pose.cos - v * pose.sin,
+      pose.midY + u * pose.sin + v * pose.cos,
+    ];
+  }
+
+  /**
+   * Normalizes an ellipse roll angle into [-PI/2, PI/2] where pi-periodic ellipses match identically.
+   * Keeps corneal catchlights oriented cleanly relative to an upright viewer perspective.
+   */
+  static normalizeEllipseAngle(angleRad) {
+    if (!Number.isFinite(angleRad)) return 0;
+    const period = Math.PI;
+    return (((angleRad + period * 0.5) % period) + period) % period - period * 0.5;
+  }
+
+  /**
+   * Interpolates two ellipse roll angles smoothly across the shortest arc modulo pi.
+   * Prevents spurious spin flips when head tilt approaches vertical orientations.
+   */
+  static lerpAngleRad(fromRad, toRad, t) {
+    const period = Math.PI;
+    const delta = ((((toRad - fromRad) + period * 0.5) % period) + period) % period - period * 0.5;
+    return IrisMaskGeometry.normalizeEllipseAngle(fromRad + delta * t);
+  }
+
+  /**
+   * Combines upper and lower eyelid contours into a closed normalized polygon padded perpendicular to rotationRad.
+   * Respects adaptive blink openings so wide-open eyes avoid flat tops while squinting eyes clip snugly.
+   */
+  static buildEyelidPolygon(upperLidPoints, lowerLidPoints, frameWidth, frameHeight, verticalPadRatio = 0, rotationRad = 0) {
+    if (!Array.isArray(upperLidPoints) || !Array.isArray(lowerLidPoints)) return [];
+    if (upperLidPoints.length < 3 || lowerLidPoints.length < 3) return [];
+    const upper = upperLidPoints.filter((pt) => Array.isArray(pt) && pt.length >= 2);
+    const lower = lowerLidPoints.filter((pt) => Array.isArray(pt) && pt.length >= 2);
+    if (upper.length < 3 || lower.length < 3) return [];
+
+    let paddedUpper = upper;
+    let paddedLower = lower;
+    if (verticalPadRatio > 0) {
+      const cos = Math.cos(rotationRad);
+      const sin = Math.sin(rotationRad);
+      const vUpper = upper.map(([x, y]) => -x * sin + y * cos);
+      const vLower = lower.map(([x, y]) => -x * sin + y * cos);
+      const allV = [...vUpper, ...vLower];
+      const padPx = Math.max(0, (Math.max(...allV) - Math.min(...allV)) * verticalPadRatio);
+      const upperAvg = vUpper.reduce((sum, v) => sum + v, 0) / vUpper.length;
+      const lowerAvg = vLower.reduce((sum, v) => sum + v, 0) / vLower.length;
+      const upperSign = upperAvg <= lowerAvg ? -1 : 1;
+      const normalX = -sin;
+      const normalY = cos;
+      paddedUpper = upper.map(([x, y]) => [x + normalX * padPx * upperSign, y + normalY * padPx * upperSign]);
+      paddedLower = lower.map(([x, y]) => [x - normalX * padPx * upperSign, y - normalY * padPx * upperSign]);
+    }
+
+    return [...paddedUpper, ...[...paddedLower].reverse()]
+      .map(([x, y]) => [x / frameWidth, y / frameHeight]);
+  }
+
+  /**
+   * Rehydrates a serialized plain mask object back into an IrisMaskGeometry instance.
+   * Validates coordinate fields received across extension IPC boundaries.
+   */
+  static fromPlainObject(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    return new IrisMaskGeometry(raw);
+  }
+
+  /**
+   * Converts normalized coordinates into concrete pixel coordinates inside a rendered media rectangle.
+   * Uses the target media's content rect so object-fit scaling maps cleanly to the viewport canvas.
+   */
+  toRenderRectPixels(contentRect) {
+    const { x, y, width, height } = contentRect;
+    return {
+      cx: x + this.cx * width,
+      cy: y + this.cy * height,
+      rx: Math.max(1.5, this.rx * width),
+      ry: Math.max(1.5, this.ry * height),
+      rotationRad: this.rotationRad,
+      clipPolygon: this.eyelidPolygon.map(([nx, ny]) => [x + nx * width, y + ny * height]),
+    };
+  }
+
+  /**
+   * Serializes this geometry into a plain object for JSON-safe runtime messaging.
+   * Reads internal properties without mutating state.
+   */
+  toPlainObject() {
+    return {
+      cx: this.cx,
+      cy: this.cy,
+      rx: this.rx,
+      ry: this.ry,
+      rotationRad: this.rotationRad,
+      eyelidPolygon: this.eyelidPolygon,
+    };
+  }
+}

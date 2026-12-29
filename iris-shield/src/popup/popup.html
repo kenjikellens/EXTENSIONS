@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Iris Shield</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="panel">
+    <header class="panel-header">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1 class="brand-title">Iris Shield</h1>
+          <p class="brand-subtitle">Lokale irismaskering</p>
+        </div>
+      </div>
+      <span id="status-badge" class="status-badge">Actief</span>
+    </header>
+
+    <section class="card" aria-label="Instellingen">
+      <label class="toggle-row" for="global-toggle">
+        <span class="toggle-copy">
+          <span class="toggle-title">Extensie ingeschakeld</span>
+          <span class="toggle-hint">Verwerkt alle pagina's lokaal</span>
+        </span>
+        <input id="global-toggle" class="switch-input" type="checkbox" switch>
+      </label>
+
+      <label class="toggle-row" for="site-toggle">
+        <span class="toggle-copy">
+          <span class="toggle-title">Actief op deze site</span>
+          <span id="current-host" class="toggle-hint">Huidig tabblad</span>
+        </span>
+        <input id="site-toggle" class="switch-input" type="checkbox" switch>
+      </label>
+    </section>
+
+    <section class="stats-grid" aria-label="Statistieken">
+      <div class="stat-box">
+        <span id="stat-faces" class="stat-value">0</span>
+        <span class="stat-label">Gezichten</span>
+      </div>
+      <div class="stat-box">
+        <span id="stat-irises" class="stat-value">0</span>
+        <span class="stat-label">Zwarte irissen</span>
+      </div>
+    </section>
+
+    <p id="media-meta" class="engine-meta">Gevonden media: 0 foto's · 0 video's</p>
+    <p id="engine-meta" class="engine-meta">Engine: stand-by</p>
+
+    <p id="protected-note" class="notice" hidden>
+      Sommige beveiligde videostreams op deze pagina kunnen niet worden uitgelezen.
+    </p>
+
+    <button id="open-options" class="options-button" type="button">
+      Geavanceerde opties
+    </button>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

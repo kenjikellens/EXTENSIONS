@@ -1,0 +1,273 @@
+/* [:root] - Defines light/dark surface tokens and accessible accent colors */
+:root {
+  color-scheme: light dark;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --muted: #64748b;
+  --accent: #111827;
+  --accent-active: #059669;
+  --focus: #2563eb;
+  --warn-bg: #fef3c7;
+  --warn-text: #92400e;
+}
+
+@media (prefers-color-scheme: dark) {
+  /* [:root dark] - Dark mode surface and high-contrast text overrides */
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --border: #334155;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-active: #10b981;
+    --warn-bg: #451a03;
+    --warn-text: #fde68a;
+  }
+}
+
+/* [body] - Compact extension popup canvas sizing and typography */
+body {
+  margin: 0;
+  width: 320px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+/* [.panel] - Main vertical stack container with outer spacing */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+/* [.panel-header] - Top bar aligning brand identity and live status badge */
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* [.brand] - Horizontal lockup for the eye-shield mark and title */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* [.brand-dot] - Circular black iris emblem echoing the masking effect */
+.brand-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: radial-gradient(circle, #000000 52%, #ffffff 55%, #0f172a 100%);
+  border: 2px solid var(--border);
+  flex-shrink: 0;
+}
+
+/* [.brand-title] - Primary extension heading */
+.brand-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+/* [.brand-subtitle] - Secondary subtitle describing local privacy mode */
+.brand-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* [.status-badge] - Pill badge showing active or paused state */
+.status-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--accent-active);
+}
+
+/* [.status-badge.is-paused] - Muted visual state when extension or site is paused */
+.status-badge.is-paused {
+  color: var(--muted);
+}
+
+/* [.card] - Surface card grouping toggle controls */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+/* [.toggle-row] - Interactive label row pairing description copy and switch control */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+/* [.toggle-row + .toggle-row] - Subtle divider between stacked toggle controls */
+.toggle-row + .toggle-row {
+  border-top: 1px solid var(--border);
+}
+
+/* [.toggle-copy] - Vertical stack for control title and helper text */
+.toggle-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* [.toggle-title] - Primary label text inside a toggle row */
+.toggle-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+/* [.toggle-hint] - Secondary descriptive text truncated cleanly on long hostnames */
+.toggle-hint {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* [.switch-input] - Native switch accent color and accessible focus ring */
+.switch-input {
+  accent-color: var(--accent-active);
+  margin: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* [.switch-input:focus-visible] - High-contrast keyboard focus indicator */
+.switch-input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+/* [.switch-input.switch-fallback] - Custom pill switch styling when native switch attribute is unsupported */
+.switch-input.switch-fallback {
+  appearance: none;
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background-color 150ms ease;
+}
+
+/* [.switch-input.switch-fallback::after] - Sliding thumb inside fallback switch track */
+.switch-input.switch-fallback::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 150ms ease;
+}
+
+/* [.switch-input.switch-fallback:checked] - Active track color for checked fallback switch */
+.switch-input.switch-fallback:checked {
+  background: var(--accent-active);
+}
+
+/* [.switch-input.switch-fallback:checked::after] - Thumb translation when fallback switch is checked */
+.switch-input.switch-fallback:checked::after {
+  transform: translateX(18px);
+}
+
+/* [.switch-input:disabled] - Reduced opacity when site toggle is inactive due to global pause */
+.switch-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* [.stats-grid] - Two-column summary cards for detected faces and masked irises */
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+/* [.stat-box] - Metric card displaying numeric count and caption */
+.stat-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* [.stat-value] - Prominent metric count value */
+.stat-value {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+/* [.stat-label] - Metric description below count */
+.stat-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* [.notice] - Warning banner shown when protected video streams cannot be sampled */
+.notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
+/* [.engine-meta] - Compact status line displaying active inference backend and latency */
+.engine-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* [.options-button] - Full-width action button opening the Advanced Options tab */
+.options-button {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* [.options-button:hover] - Subtle surface elevation on pointer hover */
+.options-button:hover {
+  border-color: var(--muted);
+}
+
+/* [.options-button:focus-visible] - High-contrast keyboard focus ring */
+.options-button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}

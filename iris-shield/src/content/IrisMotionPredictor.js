@@ -1,0 +1,118 @@
+import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
+
+/**
+ * Tracks per-iris motion across consecutive video frames and extrapolates positions to reduce visual lag.
+ */
+export class IrisMotionPredictor {
+  static MAX_LINK_DISTANCE = 0.08;
+  static MAX_LEAD_MS = 180;
+  static MAX_STALE_MS = 320;
+  static MAX_SHIFT_RATIO = 0.045;
+  static VELOCITY_DAMPING = 0.75;
+
+  /**
+   * Initializes empty sample history and velocity vectors for a single video element.
+   * Resets cleanly whenever playback pauses or seeks.
+   */
+  constructor() {
+    this.currentMasks = [];
+    this.velocities = [];
+    this.capturedAt = 0;
+  }
+
+  /**
+   * Clears stored velocity state so paused or seeked frames render exact detected coordinates.
+   * Preserves no stale motion vectors across video jumps.
+   */
+  resetMotion() {
+    this.velocities = this.currentMasks.map(() => ({ vx: 0, vy: 0 }));
+  }
+
+  /**
+   * Updates the predictor with a fresh frame's masks and the exact timestamp when the frame was captured.
+   * Matches irises to the prior sample by nearest neighbor to compute damped screen-space velocities.
+   */
+  updateSample(masks, capturedAt) {
+    const dt = capturedAt - this.capturedAt;
+    const prevMasks = this.currentMasks;
+
+    if (!prevMasks.length || dt <= 8 || dt > IrisMotionPredictor.MAX_STALE_MS) {
+      this.currentMasks = masks;
+      this.capturedAt = capturedAt;
+      this.velocities = masks.map(() => ({ vx: 0, vy: 0 }));
+      return;
+    }
+
+    const nextVelocities = masks.map((mask) => {
+      const prev = this.findNearestMask(mask, prevMasks);
+      if (!prev) return { vx: 0, vy: 0 };
+      const vx = ((mask.cx - prev.cx) / dt) * IrisMotionPredictor.VELOCITY_DAMPING;
+      const vy = ((mask.cy - prev.cy) / dt) * IrisMotionPredictor.VELOCITY_DAMPING;
+      return { vx, vy };
+    });
+
+    this.currentMasks = masks;
+    this.velocities = nextVelocities;
+    this.capturedAt = capturedAt;
+  }
+
+  /**
+   * Returns IrisMaskGeometry instances shifted forward by elapsed frame latency when motion prediction is active.
+   * Clamps extrapolation time and maximum offset to prevent overshoot when head movement stops abruptly.
+   */
+  getPredictedMasks(now = performance.now(), enabled = true) {
+    if (!enabled || !this.currentMasks.length || !this.capturedAt) {
+      return this.currentMasks;
+    }
+
+    const elapsed = now - this.capturedAt;
+    if (elapsed <= 0 || elapsed > IrisMotionPredictor.MAX_STALE_MS) {
+      return this.currentMasks;
+    }
+
+    const leadMs = Math.min(elapsed, IrisMotionPredictor.MAX_LEAD_MS);
+    return this.currentMasks.map((mask, index) => {
+      const vel = this.velocities[index];
+      if (!vel || (vel.vx === 0 && vel.vy === 0)) return mask;
+
+      const dx = IrisMotionPredictor.clampShift(vel.vx * leadMs);
+      const dy = IrisMotionPredictor.clampShift(vel.vy * leadMs);
+      if (dx === 0 && dy === 0) return mask;
+
+      return new IrisMaskGeometry({
+        cx: mask.cx + dx,
+        cy: mask.cy + dy,
+        rx: mask.rx,
+        ry: mask.ry,
+        rotationRad: mask.rotationRad,
+        eyelidPolygon: mask.eyelidPolygon.map(([px, py]) => [px + dx, py + dy]),
+      });
+    });
+  }
+
+  /**
+   * Finds the nearest previous iris geometry within MAX_LINK_DISTANCE in normalized 0..1 coordinates.
+   * Returns null when no sufficiently close match exists across frames.
+   */
+  findNearestMask(targetMask, candidates) {
+    let best = null;
+    let bestDist = IrisMotionPredictor.MAX_LINK_DISTANCE;
+    for (const candidate of candidates) {
+      const dist = Math.hypot(targetMask.cx - candidate.cx, targetMask.cy - candidate.cy);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Clamps a single-axis extrapolated displacement inside [-MAX_SHIFT_RATIO, MAX_SHIFT_RATIO].
+   * Pure bounds helper preventing visual artifacts during sudden scene cuts.
+   */
+  static clampShift(delta) {
+    const max = IrisMotionPredictor.MAX_SHIFT_RATIO;
+    return Math.min(max, Math.max(-max, delta));
+  }
+}

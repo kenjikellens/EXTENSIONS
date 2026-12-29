@@ -1,0 +1,2524 @@
+(() => {
+  // src/shared/ExtensionSettings.js
+  var ExtensionSettings = class _ExtensionSettings {
+    static STORAGE_KEY = "irisShieldSettings";
+    static DEFAULT_MIN_FEMALE_CONFIDENCE = 0.35;
+    static INFERENCE_DIMENSIONS = [360, 480, 640, 800, 960, 1280, 1600, 1920, 0];
+    static VIDEO_RENDER_DIMENSIONS = [720, 960, 1280, 1920, 0];
+    /**
+     * Returns a plain object containing all default tweakable extension settings.
+     * Used for initial initialization and the Reset Defaults action in Advanced Options.
+     */
+    static createDefaults() {
+      return {
+        enabled: true,
+        pausedHosts: [],
+        maskMode: "female",
+        minFemaleConfidence: _ExtensionSettings.DEFAULT_MIN_FEMALE_CONFIDENCE,
+        faceDetectorConfidence: 0.25,
+        irisScale: 1.15,
+        clipToEyelids: true,
+        maskOpacity: 1,
+        maxInferenceDimension: 1280,
+        videoInferenceDimension: 640,
+        videoRenderDimension: 0,
+        videoIntervalMs: 16,
+        fastVideoTracking: true,
+        motionCompensation: true,
+        videoBufferSync: false,
+        videoBufferDelayMs: 300,
+        minElementSizePx: 48,
+        backend: "auto",
+        debugOverlay: false,
+        debugPreset: "all",
+        debugShowBoxes: true,
+        debugShowFaceMesh: true,
+        debugShowEyes: true,
+        debugShowIrises: true,
+        debugHideMasks: false
+      };
+    }
+    /**
+     * Clamps a numeric setting inside inclusive bounds or falls back to defaultValue when invalid.
+     * Guards storage hydration against corrupted or manually edited values.
+     */
+    static clampNumber(value, min, max, fallback) {
+      const num = Number(value);
+      if (!Number.isFinite(num)) return fallback;
+      return Math.min(max, Math.max(min, num));
+    }
+    /**
+     * Initializes an ExtensionSettings instance from partial persisted state merged with defaults.
+     * Ensures every detection, iris, smoothing, and diagnostic parameter stays within safe ranges.
+     */
+    constructor(initialState = {}) {
+      const defaults = _ExtensionSettings.createDefaults();
+      const state = { ...defaults, ...initialState ?? {} };
+      this.enabled = Boolean(state.enabled);
+      this.pausedHosts = Array.isArray(state.pausedHosts) ? [...new Set(state.pausedHosts.filter(Boolean).map((host) => String(host).toLowerCase()))] : [];
+      this.maskMode = state.maskMode === "all" ? "all" : "female";
+      this.minFemaleConfidence = _ExtensionSettings.clampNumber(state.minFemaleConfidence, 0.05, 0.95, defaults.minFemaleConfidence);
+      this.faceDetectorConfidence = _ExtensionSettings.clampNumber(state.faceDetectorConfidence, 0.1, 0.9, defaults.faceDetectorConfidence);
+      this.irisScale = _ExtensionSettings.clampNumber(state.irisScale, 0.6, 2.2, defaults.irisScale);
+      this.clipToEyelids = Boolean(state.clipToEyelids);
+      this.maskOpacity = _ExtensionSettings.clampNumber(state.maskOpacity, 0.3, 1, defaults.maskOpacity);
+      this.maxInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension)) ? Number(state.maxInferenceDimension) : defaults.maxInferenceDimension;
+      this.videoInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.videoInferenceDimension)) ? Number(state.videoInferenceDimension) : defaults.videoInferenceDimension;
+      this.videoRenderDimension = _ExtensionSettings.VIDEO_RENDER_DIMENSIONS.includes(Number(state.videoRenderDimension)) ? Number(state.videoRenderDimension) : defaults.videoRenderDimension;
+      this.videoIntervalMs = Math.round(_ExtensionSettings.clampNumber(state.videoIntervalMs, 0, 64, defaults.videoIntervalMs));
+      this.fastVideoTracking = Boolean(state.fastVideoTracking);
+      this.motionCompensation = Boolean(state.motionCompensation);
+      this.videoBufferSync = Boolean(state.videoBufferSync);
+      this.videoBufferDelayMs = Math.round(_ExtensionSettings.clampNumber(state.videoBufferDelayMs, 80, 1e3, defaults.videoBufferDelayMs));
+      this.minElementSizePx = Math.round(_ExtensionSettings.clampNumber(state.minElementSizePx, 24, 160, defaults.minElementSizePx));
+      this.backend = ["auto", "webgl", "cpu"].includes(state.backend) ? state.backend : "auto";
+      this.debugOverlay = Boolean(state.debugOverlay);
+      this.debugPreset = ["all", "eyes", "face", "irises", "detection", "custom"].includes(state.debugPreset) ? state.debugPreset : "all";
+      this.debugShowBoxes = Boolean(state.debugShowBoxes);
+      this.debugShowFaceMesh = Boolean(state.debugShowFaceMesh);
+      this.debugShowEyes = Boolean(state.debugShowEyes);
+      this.debugShowIrises = Boolean(state.debugShowIrises);
+      this.debugHideMasks = Boolean(state.debugHideMasks);
+    }
+    /**
+     * Loads persisted settings from chrome.storage.local into a new ExtensionSettings instance.
+     * Reads the extension local storage bucket without mutating it.
+     */
+    static async loadFromStorage(storageArea = chrome?.storage?.local) {
+      if (!storageArea) return new _ExtensionSettings();
+      const stored = await storageArea.get(_ExtensionSettings.STORAGE_KEY);
+      return new _ExtensionSettings(stored?.[_ExtensionSettings.STORAGE_KEY] ?? {});
+    }
+    /**
+     * Persists current settings state to chrome.storage.local.
+     * Updates the shared storage key observed by content scripts, popup, and options page.
+     */
+    async saveToStorage(storageArea = chrome?.storage?.local) {
+      if (!storageArea) return;
+      await storageArea.set({ [_ExtensionSettings.STORAGE_KEY]: this.toPlainObject() });
+    }
+    /**
+     * Returns whether iris masking should run on the provided hostname.
+     * Evaluates both the global enabled switch and the per-host pause list.
+     */
+    isActiveForHost(hostname) {
+      if (!this.enabled) return false;
+      if (!hostname) return true;
+      return !this.pausedHosts.includes(hostname.toLowerCase());
+    }
+    /**
+     * Toggles the pause state for a specific hostname and returns the new active state for that host.
+     * Mutates this.pausedHosts in place so callers can persist the change afterward.
+     */
+    toggleHostPaused(hostname) {
+      const normalized = (hostname ?? "").toLowerCase();
+      if (!normalized) return this.enabled;
+      const index = this.pausedHosts.indexOf(normalized);
+      if (index >= 0) {
+        this.pausedHosts.splice(index, 1);
+      } else {
+        this.pausedHosts.push(normalized);
+      }
+      return this.isActiveForHost(normalized);
+    }
+    /**
+     * Returns a compact string fingerprint of settings that affect neural network inference output.
+     * Used by ImageMediaTarget to trigger live re-analysis when thresholds or iris options change.
+     */
+    getAnalysisFingerprint() {
+      return [
+        this.maskMode,
+        this.minFemaleConfidence.toFixed(2),
+        this.faceDetectorConfidence.toFixed(2),
+        this.irisScale.toFixed(2),
+        this.clipToEyelids ? 1 : 0,
+        this.maxInferenceDimension,
+        this.backend,
+        this.debugOverlay ? 1 : 0
+      ].join("|");
+    }
+    /**
+     * Serializes settings into a plain JSON-safe object for storage or messaging.
+     * Reads internal instance properties without side effects.
+     */
+    toPlainObject() {
+      return {
+        enabled: this.enabled,
+        pausedHosts: [...this.pausedHosts],
+        maskMode: this.maskMode,
+        minFemaleConfidence: this.minFemaleConfidence,
+        faceDetectorConfidence: this.faceDetectorConfidence,
+        irisScale: this.irisScale,
+        clipToEyelids: this.clipToEyelids,
+        maskOpacity: this.maskOpacity,
+        maxInferenceDimension: this.maxInferenceDimension,
+        videoInferenceDimension: this.videoInferenceDimension,
+        videoRenderDimension: this.videoRenderDimension,
+        videoIntervalMs: this.videoIntervalMs,
+        fastVideoTracking: this.fastVideoTracking,
+        motionCompensation: this.motionCompensation,
+        videoBufferSync: this.videoBufferSync,
+        videoBufferDelayMs: this.videoBufferDelayMs,
+        minElementSizePx: this.minElementSizePx,
+        backend: this.backend,
+        debugOverlay: this.debugOverlay,
+        debugPreset: this.debugPreset,
+        debugShowBoxes: this.debugShowBoxes,
+        debugShowFaceMesh: this.debugShowFaceMesh,
+        debugShowEyes: this.debugShowEyes,
+        debugShowIrises: this.debugShowIrises,
+        debugHideMasks: this.debugHideMasks
+      };
+    }
+  };
+
+  // src/shared/IrisMaskGeometry.js
+  var IrisMaskGeometry = class _IrisMaskGeometry {
+    static MIN_RADIUS_RATIO = 2e-3;
+    static DEFAULT_IRIS_SCALE = 1.08;
+    static MIN_EYE_OPENNESS = 0.11;
+    static MAX_VERTICAL_PAD_RATIO = 0.18;
+    /**
+     * Creates an IrisMaskGeometry value object with normalized center, radii, head tilt rotation, and eyelid clip polygon.
+     * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
+     */
+    constructor({ cx, cy, rx, ry, rotationRad = 0, eyelidPolygon = [] }) {
+      this.cx = cx;
+      this.cy = cy;
+      this.rx = rx;
+      this.ry = ry;
+      this.rotationRad = Number.isFinite(rotationRad) ? rotationRad : 0;
+      this.eyelidPolygon = eyelidPolygon;
+    }
+    /**
+     * Extracts left and right IrisMaskGeometry instances from a Human FaceResult annotation set.
+     * Handles head tilt, perspective foreshortening on profile yaw, and skips occluded far eyes.
+     */
+    static fromFaceResult(face, frameWidth, frameHeight, { irisScale = _IrisMaskGeometry.DEFAULT_IRIS_SCALE, clipToEyelids = true } = {}) {
+      if (!face?.annotations || !frameWidth || !frameHeight) return [];
+      const { annotations } = face;
+      const rawSpecs = [
+        {
+          iris: annotations.leftEyeIris,
+          upper: annotations.leftEyeUpper0,
+          lower: annotations.leftEyeLower0,
+          pose: _IrisMaskGeometry.computeEyePose(annotations.leftEyeUpper0, annotations.leftEyeLower0)
+        },
+        {
+          iris: annotations.rightEyeIris,
+          upper: annotations.rightEyeUpper0,
+          lower: annotations.rightEyeLower0,
+          pose: _IrisMaskGeometry.computeEyePose(annotations.rightEyeUpper0, annotations.rightEyeLower0)
+        }
+      ];
+      const yawRad = Math.abs(face?.rotation?.angle?.yaw ?? 0);
+      const leftW = rawSpecs[0].pose?.eyeW ?? 0;
+      const rightW = rawSpecs[1].pose?.eyeW ?? 0;
+      return rawSpecs.map((spec, idx) => {
+        const otherW = idx === 0 ? rightW : leftW;
+        if (yawRad >= 0.72 && spec.pose && otherW > 0 && spec.pose.eyeW < otherW * 0.45) {
+          return null;
+        }
+        const widthRatioScale = otherW > 0 && spec.pose ? Math.min(1, spec.pose.eyeW / otherW) : 1;
+        const yawScale = yawRad > 0.05 ? Math.max(0.46, Math.min(1, Math.cos(yawRad * 0.85))) : Math.max(0.52, widthRatioScale);
+        return _IrisMaskGeometry.fromEyeAnnotations(
+          spec.iris,
+          spec.upper,
+          spec.lower,
+          frameWidth,
+          frameHeight,
+          { irisScale, clipToEyelids, yawScale, precomputedPose: spec.pose }
+        );
+      }).filter(Boolean);
+    }
+    /**
+     * Builds one oriented IrisMaskGeometry from iris landmarks and eyelid contours with adaptive blink clamping.
+     * Returns null when eye contours show the eyelid is shut or when required iris landmarks are degenerate.
+     */
+    static fromEyeAnnotations(irisPoints, upperLidPoints, lowerLidPoints, frameWidth, frameHeight, { irisScale = _IrisMaskGeometry.DEFAULT_IRIS_SCALE, clipToEyelids = true, yawScale = 1, precomputedPose = null } = {}) {
+      if (!Array.isArray(irisPoints) || irisPoints.length < 5) return null;
+      const [center, left, top, right, bottom] = irisPoints;
+      if (!center || !left || !top || !right || !bottom) return null;
+      const pose = precomputedPose ?? _IrisMaskGeometry.computeEyePose(upperLidPoints, lowerLidPoints);
+      if (pose && pose.opennessRatio < _IrisMaskGeometry.MIN_EYE_OPENNESS) {
+        return null;
+      }
+      const rawRadiusX = Math.hypot(right[0] - left[0], right[1] - left[1]) * 0.5 * irisScale;
+      const rawRadiusY = Math.hypot(bottom[0] - top[0], bottom[1] - top[1]) * 0.5 * irisScale;
+      const baseRadius = Math.max(rawRadiusX, rawRadiusY);
+      let radiusUPx = baseRadius;
+      let radiusVPx = baseRadius;
+      let centerX = center[0];
+      let centerY = center[1];
+      let rotationRad = pose?.rotationRad ?? 0;
+      let adaptivePadRatio = _IrisMaskGeometry.MAX_VERTICAL_PAD_RATIO;
+      if (pose) {
+        const opennessRatio = pose.opennessRatio;
+        const tOpen = Math.min(1, Math.max(0, (opennessRatio - 0.16) / 0.14));
+        adaptivePadRatio = _IrisMaskGeometry.MAX_VERTICAL_PAD_RATIO * tOpen;
+        const clampedCenter = _IrisMaskGeometry.clampCenterInEyeSpace(center, pose);
+        centerX = clampedCenter[0];
+        centerY = clampedCenter[1];
+        const maxSensibleR = pose.eyeW * 0.34 * irisScale;
+        const minSensibleV = Math.max(pose.eyeH * 0.28, pose.eyeW * 0.14) * irisScale;
+        radiusVPx = Math.min(maxSensibleR, Math.max(minSensibleV, baseRadius));
+        const minSensibleU = Math.max(pose.eyeH * 0.22, pose.eyeW * 0.12) * irisScale;
+        const perspectiveTargetU = Math.min(radiusVPx, Math.max(rawRadiusX, radiusVPx * yawScale));
+        radiusUPx = Math.min(maxSensibleR, Math.max(minSensibleU, perspectiveTargetU));
+      }
+      const eyelidPolygon = clipToEyelids ? _IrisMaskGeometry.buildEyelidPolygon(
+        upperLidPoints,
+        lowerLidPoints,
+        frameWidth,
+        frameHeight,
+        adaptivePadRatio,
+        rotationRad
+      ) : [];
+      const rx = Math.max(_IrisMaskGeometry.MIN_RADIUS_RATIO, radiusUPx / frameWidth);
+      const ry = Math.max(_IrisMaskGeometry.MIN_RADIUS_RATIO, radiusVPx / frameHeight);
+      const cx = centerX / frameWidth;
+      const cy = centerY / frameHeight;
+      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(rx) || !Number.isFinite(ry)) return null;
+      return new _IrisMaskGeometry({ cx, cy, rx, ry, rotationRad, eyelidPolygon });
+    }
+    /**
+     * Projects eyelid contours onto the eye corner axis to extract roll angle, oriented size, and openness ratio.
+     * Returns null when fewer than 3 valid upper and 3 valid lower eyelid points are provided.
+     */
+    static computeEyePose(upperLidPoints, lowerLidPoints) {
+      if (!Array.isArray(upperLidPoints) || !Array.isArray(lowerLidPoints)) return null;
+      const upper = upperLidPoints.filter((pt) => Array.isArray(pt) && pt.length >= 2);
+      const lower = lowerLidPoints.filter((pt) => Array.isArray(pt) && pt.length >= 2);
+      if (upper.length < 3 || lower.length < 3) return null;
+      const cornerA = lower[0];
+      const cornerB = lower[lower.length - 1];
+      let axisX = cornerB[0] - cornerA[0];
+      let axisY = cornerB[1] - cornerA[1];
+      if (axisX < 0) {
+        axisX = -axisX;
+        axisY = -axisY;
+      }
+      const eyeW = Math.max(2, Math.hypot(axisX, axisY));
+      const rotationRad = _IrisMaskGeometry.normalizeEllipseAngle(Math.atan2(axisY, axisX));
+      const cos = Math.cos(rotationRad);
+      const sin = Math.sin(rotationRad);
+      const midX = (cornerA[0] + cornerB[0]) * 0.5;
+      const midY = (cornerA[1] + cornerB[1]) * 0.5;
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (const [px, py] of [...upper, ...lower]) {
+        const dx = px - midX;
+        const dy = py - midY;
+        const u = dx * cos + dy * sin;
+        const v = -dx * sin + dy * cos;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      const orientedW = Math.max(2, maxU - minU);
+      const eyeH = Math.max(0.5, maxV - minV);
+      return {
+        rotationRad,
+        cos,
+        sin,
+        midX,
+        midY,
+        eyeW: Math.max(eyeW, orientedW),
+        eyeH,
+        opennessRatio: eyeH / Math.max(eyeW, orientedW),
+        minU,
+        maxU,
+        minV,
+        maxV
+      };
+    }
+    /**
+     * Clamps noisy iris center landmarks strictly inside the oriented eyelid bounds in rotated eye space.
+     * Preserves exact alignment inside tilted eyes without drifting over inner/outer corners.
+     */
+    static clampCenterInEyeSpace(center, pose) {
+      const dx = center[0] - pose.midX;
+      const dy = center[1] - pose.midY;
+      const rawU = dx * pose.cos + dy * pose.sin;
+      const rawV = -dx * pose.sin + dy * pose.cos;
+      const padU = pose.eyeW * 0.12;
+      const u = Math.min(pose.maxU - padU, Math.max(pose.minU + padU, rawU));
+      const v = Math.min(pose.maxV, Math.max(pose.minV, rawV));
+      return [
+        pose.midX + u * pose.cos - v * pose.sin,
+        pose.midY + u * pose.sin + v * pose.cos
+      ];
+    }
+    /**
+     * Normalizes an ellipse roll angle into [-PI/2, PI/2] where pi-periodic ellipses match identically.
+     * Keeps corneal catchlights oriented cleanly relative to an upright viewer perspective.
+     */
+    static normalizeEllipseAngle(angleRad) {
+      if (!Number.isFinite(angleRad)) return 0;
+      const period = Math.PI;
+      return ((angleRad + period * 0.5) % period + period) % period - period * 0.5;
+    }
+    /**
+     * Interpolates two ellipse roll angles smoothly across the shortest arc modulo pi.
+     * Prevents spurious spin flips when head tilt approaches vertical orientations.
+     */
+    static lerpAngleRad(fromRad, toRad, t) {
+      const period = Math.PI;
+      const delta = ((toRad - fromRad + period * 0.5) % period + period) % period - period * 0.5;
+      return _IrisMaskGeometry.normalizeEllipseAngle(fromRad + delta * t);
+    }
+    /**
+     * Combines upper and lower eyelid contours into a closed normalized polygon padded perpendicular to rotationRad.
+     * Respects adaptive blink openings so wide-open eyes avoid flat tops while squinting eyes clip snugly.
+     */
+    static buildEyelidPolygon(upperLidPoints, lowerLidPoints, frameWidth, frameHeight, verticalPadRatio = 0, rotationRad = 0) {
+      if (!Array.isArray(upperLidPoints) || !Array.isArray(lowerLidPoints)) return [];
+      if (upperLidPoints.length < 3 || lowerLidPoints.length < 3) return [];
+      const upper = upperLidPoints.filter((pt) => Array.isArray(pt) && pt.length >= 2);
+      const lower = lowerLidPoints.filter((pt) => Array.isArray(pt) && pt.length >= 2);
+      if (upper.length < 3 || lower.length < 3) return [];
+      let paddedUpper = upper;
+      let paddedLower = lower;
+      if (verticalPadRatio > 0) {
+        const cos = Math.cos(rotationRad);
+        const sin = Math.sin(rotationRad);
+        const vUpper = upper.map(([x, y]) => -x * sin + y * cos);
+        const vLower = lower.map(([x, y]) => -x * sin + y * cos);
+        const allV = [...vUpper, ...vLower];
+        const padPx = Math.max(0, (Math.max(...allV) - Math.min(...allV)) * verticalPadRatio);
+        const upperAvg = vUpper.reduce((sum, v) => sum + v, 0) / vUpper.length;
+        const lowerAvg = vLower.reduce((sum, v) => sum + v, 0) / vLower.length;
+        const upperSign = upperAvg <= lowerAvg ? -1 : 1;
+        const normalX = -sin;
+        const normalY = cos;
+        paddedUpper = upper.map(([x, y]) => [x + normalX * padPx * upperSign, y + normalY * padPx * upperSign]);
+        paddedLower = lower.map(([x, y]) => [x - normalX * padPx * upperSign, y - normalY * padPx * upperSign]);
+      }
+      return [...paddedUpper, ...[...paddedLower].reverse()].map(([x, y]) => [x / frameWidth, y / frameHeight]);
+    }
+    /**
+     * Rehydrates a serialized plain mask object back into an IrisMaskGeometry instance.
+     * Validates coordinate fields received across extension IPC boundaries.
+     */
+    static fromPlainObject(raw) {
+      if (!raw || typeof raw !== "object") return null;
+      return new _IrisMaskGeometry(raw);
+    }
+    /**
+     * Converts normalized coordinates into concrete pixel coordinates inside a rendered media rectangle.
+     * Uses the target media's content rect so object-fit scaling maps cleanly to the viewport canvas.
+     */
+    toRenderRectPixels(contentRect) {
+      const { x, y, width, height } = contentRect;
+      return {
+        cx: x + this.cx * width,
+        cy: y + this.cy * height,
+        rx: Math.max(1.5, this.rx * width),
+        ry: Math.max(1.5, this.ry * height),
+        rotationRad: this.rotationRad,
+        clipPolygon: this.eyelidPolygon.map(([nx, ny]) => [x + nx * width, y + ny * height])
+      };
+    }
+    /**
+     * Serializes this geometry into a plain object for JSON-safe runtime messaging.
+     * Reads internal properties without mutating state.
+     */
+    toPlainObject() {
+      return {
+        cx: this.cx,
+        cy: this.cy,
+        rx: this.rx,
+        ry: this.ry,
+        rotationRad: this.rotationRad,
+        eyelidPolygon: this.eyelidPolygon
+      };
+    }
+  };
+
+  // src/shared/MessageProtocol.js
+  var MessageProtocol = class {
+    static TARGETS = Object.freeze({
+      BACKGROUND: "background",
+      OFFSCREEN: "offscreen",
+      CONTENT: "content"
+    });
+    static TYPES = Object.freeze({
+      ENSURE_OFFSCREEN: "ENSURE_OFFSCREEN",
+      PING_OFFSCREEN: "PING_OFFSCREEN",
+      FETCH_IMAGE_BASE64: "FETCH_IMAGE_BASE64",
+      ANALYZE_FRAME: "ANALYZE_FRAME",
+      UPDATE_TAB_STATS: "UPDATE_TAB_STATS",
+      GET_TAB_STATS: "GET_TAB_STATS",
+      UPDATE_ENGINE_STATUS: "UPDATE_ENGINE_STATUS",
+      GET_ENGINE_STATUS: "GET_ENGINE_STATUS"
+    });
+    /**
+     * Builds a routed IPC message object containing target, type, and optional payload fields.
+     * Pure helper used by senders across content, background, offscreen, and UI contexts.
+     */
+    static createMessage(target, type, payload = {}) {
+      return { target, type, ...payload };
+    }
+    /**
+     * Checks whether an incoming runtime message is addressed to the specified target context.
+     * Prevents unrelated listeners from consuming or responding to another context's messages.
+     */
+    static isTarget(message, expectedTarget) {
+      return Boolean(message && typeof message === "object" && message.target === expectedTarget);
+    }
+  };
+
+  // src/content/MediaTarget.js
+  var MediaTarget = class {
+    /**
+     * Initializes shared media state, visibility flags, and an offscreen capture canvas helper.
+     * Subclasses specialize capture, lifecycle events, and continuous vs one-shot analysis.
+     */
+    constructor(element, callbacks) {
+      this.element = element;
+      this.callbacks = callbacks;
+      this.masks = [];
+      this.debugFaces = [];
+      this.femaleFaceCount = 0;
+      this.isVisible = false;
+      this.isProtected = false;
+      this.isDisposed = false;
+      this.isAnalyzing = false;
+      this.captureCanvas = document.createElement("canvas");
+      this.captureContext = this.captureCanvas.getContext("2d");
+    }
+    /**
+     * Starts observing element readiness and triggers initial analysis when eligible.
+     * Subclasses override this method to attach image-load or video-frame listeners.
+     */
+    start() {
+    }
+    /**
+     * Triggers re-evaluation when extension settings change on an already-loaded visible target.
+     * Subclasses override this to invalidate cached inference signatures or sample paused frames.
+     */
+    refreshForSettingsChange() {
+    }
+    /**
+     * Stops active listeners/loops and releases cached mask geometry and debug boxes.
+     * Subclasses override this method to clean up media-specific timers or callbacks.
+     */
+    dispose() {
+      this.isDisposed = true;
+      this.masks = [];
+      this.debugFaces = [];
+      this.femaleFaceCount = 0;
+    }
+    /**
+     * Updates element visibility state from IntersectionObserver and notifies the overlay renderer.
+     * Subclasses can resume or pause frame processing when visibility changes.
+     */
+    setVisible(visible) {
+      this.isVisible = visible;
+      this.callbacks.onMasksUpdated();
+    }
+    /**
+     * Returns whether this media element meets the configured minimum pixel size for face analysis.
+     * Filters out tiny UI icons, avatars, and tracking pixels.
+     */
+    hasAnalyzableSize() {
+      const minSize = this.callbacks.getSettings().minElementSizePx ?? 48;
+      const rect = this.element.getBoundingClientRect();
+      const { width: intrinsicW, height: intrinsicH } = this.getIntrinsicSize();
+      return rect.width >= minSize && rect.height >= minSize && intrinsicW >= minSize && intrinsicH >= minSize;
+    }
+    /**
+     * Returns the intrinsic pixel dimensions of the underlying media element.
+     * Subclasses override this to return naturalWidth/Height or videoWidth/Height.
+     */
+    getIntrinsicSize() {
+      return { width: 0, height: 0 };
+    }
+    /**
+     * Returns the maximum capture dimension for AI inference on this target.
+     * Images default to maxInferenceDimension; VideoMediaTarget overrides this with videoInferenceDimension.
+     */
+    getMaxInferenceDimension() {
+      return this.callbacks.getSettings().maxInferenceDimension ?? 1280;
+    }
+    /**
+     * Draws the media element onto a scaled capture canvas and exports a compact JPEG data URL.
+     * Throws SecurityError when the media element is cross-origin tainted without CORS headers.
+     */
+    captureElementAsDataUrl() {
+      const { width: intrinsicW, height: intrinsicH } = this.getIntrinsicSize();
+      if (!intrinsicW || !intrinsicH) return null;
+      const configured = this.getMaxInferenceDimension();
+      const maxDim = configured === 0 ? 2560 : configured;
+      const scale = Math.min(1, maxDim / Math.max(intrinsicW, intrinsicH));
+      const width = Math.max(1, Math.round(intrinsicW * scale));
+      const height = Math.max(1, Math.round(intrinsicH * scale));
+      this.captureCanvas.width = width;
+      this.captureCanvas.height = height;
+      this.captureContext.clearRect(0, 0, width, height);
+      this.captureContext.drawImage(this.element, 0, 0, width, height);
+      return this.captureCanvas.toDataURL("image/jpeg", 0.9);
+    }
+    /**
+     * Returns whether OverlayCanvasHost should paint masks/debug boxes for this target.
+     * VideoMediaTarget returns false while SyncedVideoBuffer renders directly onto its own synced canvas.
+     */
+    shouldDrawOnOverlayHost() {
+      return true;
+    }
+    /**
+     * Returns an optional buffered frame bundle ({ frameHandle, masks, debugFaces }) for synchronized rendering.
+     * Default implementation returns null so OverlayCanvasHost draws only iris masks over native media.
+     */
+    getSyncedRenderFrame(_now) {
+      return null;
+    }
+    /**
+     * Returns the iris masks to draw for the current render timestamp.
+     * Subclasses such as VideoMediaTarget can override this for smooth motion compensation.
+     */
+    getRenderableMasks(_now) {
+      return this.masks;
+    }
+    /**
+     * Stores newly computed IrisMaskGeometry instances and debug boxes, then schedules a repaint.
+     * Clears existing masks when no qualifying faces are present.
+     */
+    applyAnalysisResult(masks, femaleFaceCount, debugFaces = []) {
+      if (this.isDisposed) return;
+      this.masks = masks;
+      this.femaleFaceCount = femaleFaceCount;
+      this.debugFaces = debugFaces;
+      this.callbacks.onMasksUpdated();
+    }
+  };
+
+  // src/content/ImageMediaTarget.js
+  var ImageMediaTarget = class extends MediaTarget {
+    /**
+     * Initializes image tracking state and binds load listeners for dynamic src changes.
+     * Caches the last analyzed image URL plus settings fingerprint to prevent redundant inference.
+     */
+    constructor(element, callbacks) {
+      super(element, callbacks);
+      this.analyzedSignature = "";
+      this.boundOnLoad = () => {
+        if (this.isVisible) this.analyzeIfNeeded();
+      };
+    }
+    /**
+     * Attaches the image load listener and triggers immediate analysis if already loaded and visible.
+     * Mutates DOM event listeners on the tracked <img> element.
+     */
+    start() {
+      this.element.addEventListener("load", this.boundOnLoad);
+      if (this.isVisible && this.element.complete) {
+        this.analyzeIfNeeded();
+      }
+    }
+    /**
+     * Re-runs analysis on visible images when detection or iris settings change in storage.
+     * Leaves off-screen images deferred until they enter the viewport.
+     */
+    refreshForSettingsChange() {
+      if (this.isVisible && this.element.complete) {
+        this.analyzeIfNeeded();
+      }
+    }
+    /**
+     * Removes the load listener and clears stored masks when the image leaves the DOM or extension pauses.
+     * Calls base dispose() to mark the instance inactive.
+     */
+    dispose() {
+      this.element.removeEventListener("load", this.boundOnLoad);
+      super.dispose();
+    }
+    /**
+     * Updates visibility and triggers analysis when a loaded image enters the viewport or settings changed.
+     * Skips re-analysis when the active currentSrc and settings fingerprint already matched.
+     */
+    setVisible(visible) {
+      super.setVisible(visible);
+      if (visible && this.element.complete) {
+        this.analyzeIfNeeded();
+      }
+    }
+    /**
+     * Returns the intrinsic pixel dimensions of the tracked <img> element.
+     * Reads naturalWidth and naturalHeight without layout reflow.
+     */
+    getIntrinsicSize() {
+      return {
+        width: this.element.naturalWidth || 0,
+        height: this.element.naturalHeight || 0
+      };
+    }
+    /**
+     * Captures the image frame, falling back to background fetch on cross-origin canvas tainting, and runs analysis.
+     * Guards against duplicate concurrent runs and records the analyzed source+settings signature.
+     */
+    async analyzeIfNeeded() {
+      if (this.isDisposed || this.isAnalyzing || !this.element.complete) return;
+      if (!this.hasAnalyzableSize()) return;
+      const currentSrc = this.element.currentSrc || this.element.src || "";
+      const signature = `${currentSrc}|${this.callbacks.getSettings().getAnalysisFingerprint()}`;
+      if (!currentSrc || signature === this.analyzedSignature) return;
+      this.isAnalyzing = true;
+      try {
+        const dataUrl = await this.obtainDataUrl(currentSrc);
+        if (!dataUrl || this.isDisposed) return;
+        const { masks, femaleFaceCount, debugFaces } = await this.callbacks.analyzeFrame(dataUrl);
+        if (this.isDisposed) return;
+        this.analyzedSignature = signature;
+        this.isProtected = false;
+        this.applyAnalysisResult(masks, femaleFaceCount, debugFaces);
+      } catch (error) {
+        if (error?.name === "SecurityError" || error?.isFetchError) {
+          this.isProtected = true;
+        }
+        this.applyAnalysisResult([], 0, []);
+      } finally {
+        this.isAnalyzing = false;
+      }
+    }
+    /**
+     * Obtains a frame data URL via direct canvas capture or via BackgroundService when CORS-tainted.
+     * Skips non-HTTP(S) URLs if local canvas draw fails with SecurityError.
+     */
+    async obtainDataUrl(imageUrl) {
+      try {
+        return this.captureElementAsDataUrl();
+      } catch (error) {
+        if (error?.name !== "SecurityError") throw error;
+        if (!imageUrl.startsWith("http://") && !imageUrl.startsWith("https://")) return null;
+        return this.callbacks.fetchCrossOriginImage(imageUrl);
+      }
+    }
+  };
+
+  // src/content/IrisMotionPredictor.js
+  var IrisMotionPredictor = class _IrisMotionPredictor {
+    static MAX_LINK_DISTANCE = 0.08;
+    static MAX_LEAD_MS = 180;
+    static MAX_STALE_MS = 320;
+    static MAX_SHIFT_RATIO = 0.045;
+    static VELOCITY_DAMPING = 0.75;
+    /**
+     * Initializes empty sample history and velocity vectors for a single video element.
+     * Resets cleanly whenever playback pauses or seeks.
+     */
+    constructor() {
+      this.currentMasks = [];
+      this.velocities = [];
+      this.capturedAt = 0;
+    }
+    /**
+     * Clears stored velocity state so paused or seeked frames render exact detected coordinates.
+     * Preserves no stale motion vectors across video jumps.
+     */
+    resetMotion() {
+      this.velocities = this.currentMasks.map(() => ({ vx: 0, vy: 0 }));
+    }
+    /**
+     * Updates the predictor with a fresh frame's masks and the exact timestamp when the frame was captured.
+     * Matches irises to the prior sample by nearest neighbor to compute damped screen-space velocities.
+     */
+    updateSample(masks, capturedAt) {
+      const dt = capturedAt - this.capturedAt;
+      const prevMasks = this.currentMasks;
+      if (!prevMasks.length || dt <= 8 || dt > _IrisMotionPredictor.MAX_STALE_MS) {
+        this.currentMasks = masks;
+        this.capturedAt = capturedAt;
+        this.velocities = masks.map(() => ({ vx: 0, vy: 0 }));
+        return;
+      }
+      const nextVelocities = masks.map((mask) => {
+        const prev = this.findNearestMask(mask, prevMasks);
+        if (!prev) return { vx: 0, vy: 0 };
+        const vx = (mask.cx - prev.cx) / dt * _IrisMotionPredictor.VELOCITY_DAMPING;
+        const vy = (mask.cy - prev.cy) / dt * _IrisMotionPredictor.VELOCITY_DAMPING;
+        return { vx, vy };
+      });
+      this.currentMasks = masks;
+      this.velocities = nextVelocities;
+      this.capturedAt = capturedAt;
+    }
+    /**
+     * Returns IrisMaskGeometry instances shifted forward by elapsed frame latency when motion prediction is active.
+     * Clamps extrapolation time and maximum offset to prevent overshoot when head movement stops abruptly.
+     */
+    getPredictedMasks(now = performance.now(), enabled = true) {
+      if (!enabled || !this.currentMasks.length || !this.capturedAt) {
+        return this.currentMasks;
+      }
+      const elapsed = now - this.capturedAt;
+      if (elapsed <= 0 || elapsed > _IrisMotionPredictor.MAX_STALE_MS) {
+        return this.currentMasks;
+      }
+      const leadMs = Math.min(elapsed, _IrisMotionPredictor.MAX_LEAD_MS);
+      return this.currentMasks.map((mask, index) => {
+        const vel = this.velocities[index];
+        if (!vel || vel.vx === 0 && vel.vy === 0) return mask;
+        const dx = _IrisMotionPredictor.clampShift(vel.vx * leadMs);
+        const dy = _IrisMotionPredictor.clampShift(vel.vy * leadMs);
+        if (dx === 0 && dy === 0) return mask;
+        return new IrisMaskGeometry({
+          cx: mask.cx + dx,
+          cy: mask.cy + dy,
+          rx: mask.rx,
+          ry: mask.ry,
+          rotationRad: mask.rotationRad,
+          eyelidPolygon: mask.eyelidPolygon.map(([px, py]) => [px + dx, py + dy])
+        });
+      });
+    }
+    /**
+     * Finds the nearest previous iris geometry within MAX_LINK_DISTANCE in normalized 0..1 coordinates.
+     * Returns null when no sufficiently close match exists across frames.
+     */
+    findNearestMask(targetMask, candidates) {
+      let best = null;
+      let bestDist = _IrisMotionPredictor.MAX_LINK_DISTANCE;
+      for (const candidate of candidates) {
+        const dist = Math.hypot(targetMask.cx - candidate.cx, targetMask.cy - candidate.cy);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          best = candidate;
+        }
+      }
+      return best;
+    }
+    /**
+     * Clamps a single-axis extrapolated displacement inside [-MAX_SHIFT_RATIO, MAX_SHIFT_RATIO].
+     * Pure bounds helper preventing visual artifacts during sudden scene cuts.
+     */
+    static clampShift(delta) {
+      const max = _IrisMotionPredictor.MAX_SHIFT_RATIO;
+      return Math.min(max, Math.max(-max, delta));
+    }
+  };
+
+  // src/content/TemporalIrisSmoother.js
+  var TemporalIrisSmoother = class _TemporalIrisSmoother {
+    static SMOOTH_ALPHA = 0.78;
+    static MAX_MATCH_DISTANCE = 0.14;
+    static SNAP_DISTANCE = 0.06;
+    static HOLD_OVER_MS = 180;
+    /**
+     * Initializes smoothed mask history and last-seen timestamp for one media element.
+     * Resets cleanly when video playback pauses or seeks.
+     */
+    constructor() {
+      this.smoothedMasks = [];
+      this.lastUpdatedAt = 0;
+    }
+    /**
+     * Clears smoothed state so seeks or source changes do not drag masks from prior scenes.
+     * Called on pause, seeked, ended, or dispose.
+     */
+    reset() {
+      this.smoothedMasks = [];
+      this.lastUpdatedAt = 0;
+    }
+    /**
+     * Blends fresh AI-detected masks into the smoothed mask state and applies hold-over hysteresis.
+     * Prevents brief single-frame misses or landmark jitter from strobing on video playback.
+     */
+    update(freshMasks, now = performance.now()) {
+      const incoming = Array.isArray(freshMasks) ? freshMasks : [];
+      if (!incoming.length) {
+        if (this.smoothedMasks.length && now - this.lastUpdatedAt <= _TemporalIrisSmoother.HOLD_OVER_MS) {
+          return this.smoothedMasks;
+        }
+        this.smoothedMasks = [];
+        return this.smoothedMasks;
+      }
+      if (!this.smoothedMasks.length || now - this.lastUpdatedAt > _TemporalIrisSmoother.HOLD_OVER_MS * 2) {
+        this.smoothedMasks = incoming;
+        this.lastUpdatedAt = now;
+        return this.smoothedMasks;
+      }
+      const usedPrev = /* @__PURE__ */ new Set();
+      const nextSmoothed = incoming.map((mask) => {
+        const matchIdx = this.findNearestIndex(mask, this.smoothedMasks, usedPrev);
+        if (matchIdx < 0) return mask;
+        usedPrev.add(matchIdx);
+        const prev = this.smoothedMasks[matchIdx];
+        const jump = Math.hypot(mask.cx - prev.cx, mask.cy - prev.cy);
+        const alpha = jump > _TemporalIrisSmoother.SNAP_DISTANCE ? 1 : _TemporalIrisSmoother.SMOOTH_ALPHA;
+        if (alpha >= 1) return mask;
+        const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === mask.eyelidPolygon.length ? prev.eyelidPolygon.map(([px, py], i) => [
+          px + (mask.eyelidPolygon[i][0] - px) * alpha,
+          py + (mask.eyelidPolygon[i][1] - py) * alpha
+        ]) : mask.eyelidPolygon;
+        return new IrisMaskGeometry({
+          cx: prev.cx + (mask.cx - prev.cx) * alpha,
+          cy: prev.cy + (mask.cy - prev.cy) * alpha,
+          rx: prev.rx + (mask.rx - prev.rx) * alpha,
+          ry: prev.ry + (mask.ry - prev.ry) * alpha,
+          rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, mask.rotationRad, alpha),
+          eyelidPolygon
+        });
+      });
+      this.smoothedMasks = nextSmoothed;
+      this.lastUpdatedAt = now;
+      return this.smoothedMasks;
+    }
+    /**
+     * Finds the nearest unused previous iris geometry within MAX_MATCH_DISTANCE.
+     * Returns -1 when no close match exists across consecutive frames.
+     */
+    findNearestIndex(target, candidates, usedSet) {
+      let bestIdx = -1;
+      let bestDist = _TemporalIrisSmoother.MAX_MATCH_DISTANCE;
+      for (let i = 0; i < candidates.length; i++) {
+        if (usedSet.has(i)) continue;
+        const dist = Math.hypot(target.cx - candidates[i].cx, target.cy - candidates[i].cy);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    }
+  };
+
+  // src/content/SyncedAudioDelay.js
+  var SyncedAudioDelay = class _SyncedAudioDelay {
+    static MAX_DELAY_SECONDS = 2;
+    /**
+     * Initializes audio graph state for a single video element without mutating playback prematurely.
+     * Defers AudioContext creation until user interaction allows running audio cleanly.
+     */
+    constructor(videoElement) {
+      this.video = videoElement;
+      this.audioContext = null;
+      this.sourceNode = null;
+      this.delayNode = null;
+      this.isAttached = false;
+      this.hasFailed = false;
+      this.desiredDelayMs = 0;
+      this.lastAppliedDelayMs = -1;
+      this.boundResume = () => this.tryResumeAndSync();
+    }
+    /**
+     * Returns true when audio is either delayed in sync or the video itself is currently muted.
+     * Used by VideoMediaTarget to decide if delayed video frame buffering can engage safely.
+     */
+    isReadyForVideoDelay() {
+      if (this.video.muted || this.video.volume === 0) return true;
+      return this.isAttached && this.audioContext?.state === "running";
+    }
+    /**
+     * Checks whether the video source can be safely routed through Web Audio without CORS muting.
+     * Allows MediaSource (blob:) streams, same-origin URLs, or CORS-enabled elements.
+     */
+    isAudioRouteSafe() {
+      const src = this.video.currentSrc || this.video.src || "";
+      if (!src && this.video.srcObject) return true;
+      if (src.startsWith("blob:") || src.startsWith("data:")) return true;
+      if (this.video.crossOrigin === "anonymous" || this.video.crossOrigin === "use-credentials") return true;
+      try {
+        return new URL(src, window.location.href).origin === window.location.origin;
+      } catch {
+        return false;
+      }
+    }
+    /**
+     * Ensures the Web Audio DelayNode graph is attached when possible and updates delayTime.
+     * Waits for user activation if AudioContext starts suspended and skips unsafe cross-origin sources.
+     */
+    async syncDelay(delayMs) {
+      this.desiredDelayMs = Math.max(0, Math.min(1e3, Number(delayMs) || 0));
+      if (this.hasFailed) return false;
+      if (!this.isAudioRouteSafe()) {
+        this.hasFailed = true;
+        return false;
+      }
+      if (!this.audioContext) {
+        const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+        if (!AudioCtx) {
+          this.hasFailed = true;
+          return false;
+        }
+        try {
+          this.audioContext = new AudioCtx({ latencyHint: "playback" });
+        } catch {
+          this.audioContext = new AudioCtx();
+        }
+        this.audioContext.addEventListener("statechange", () => {
+          if (this.audioContext?.state === "interrupted") {
+            this.tryResumeAndSync();
+          }
+        });
+        document.addEventListener("pointerdown", this.boundResume, { capture: true, passive: true });
+        document.addEventListener("keydown", this.boundResume, { capture: true, passive: true });
+      }
+      if (this.audioContext.state === "suspended" || this.audioContext.state === "interrupted") {
+        try {
+          await this.audioContext.resume();
+        } catch {
+        }
+      }
+      if (this.audioContext.state !== "running") {
+        return false;
+      }
+      if (!this.isAttached) {
+        try {
+          this.sourceNode = this.audioContext.createMediaElementSource(this.video);
+          this.delayNode = this.audioContext.createDelay(_SyncedAudioDelay.MAX_DELAY_SECONDS);
+          this.sourceNode.connect(this.delayNode);
+          this.delayNode.connect(this.audioContext.destination);
+          this.isAttached = true;
+        } catch {
+          this.hasFailed = true;
+          return false;
+        }
+      }
+      if (this.delayNode && this.audioContext && this.lastAppliedDelayMs !== this.desiredDelayMs) {
+        const targetSeconds = Math.min(_SyncedAudioDelay.MAX_DELAY_SECONDS - 0.1, this.desiredDelayMs / 1e3);
+        this.delayNode.delayTime.setTargetAtTime(targetSeconds, this.audioContext.currentTime, 0.015);
+        this.lastAppliedDelayMs = this.desiredDelayMs;
+      }
+      return true;
+    }
+    /**
+     * Sets the audio delay back to zero milliseconds without tearing down the connected audio graph.
+     * Called when buffer sync is turned off or the extension is paused.
+     */
+    bypass() {
+      this.desiredDelayMs = 0;
+      if (this.delayNode && this.audioContext && this.audioContext.state === "running" && this.lastAppliedDelayMs !== 0) {
+        this.delayNode.delayTime.setTargetAtTime(0, this.audioContext.currentTime, 0.01);
+        this.lastAppliedDelayMs = 0;
+      }
+    }
+    /**
+     * Attempts to resume a suspended AudioContext after a user gesture and apply pending delay.
+     * Detaches gesture listeners once the AudioContext is running.
+     */
+    async tryResumeAndSync() {
+      if (!this.audioContext || this.hasFailed) return;
+      if (this.audioContext.state === "suspended") {
+        try {
+          await this.audioContext.resume();
+        } catch {
+          return;
+        }
+      }
+      if (this.audioContext.state === "running") {
+        document.removeEventListener("pointerdown", this.boundResume, { capture: true });
+        document.removeEventListener("keydown", this.boundResume, { capture: true });
+        await this.syncDelay(this.desiredDelayMs);
+      }
+    }
+    /**
+     * Releases Web Audio nodes, gesture listeners, and closes the AudioContext when disposed.
+     * Restores clean resource state when the video element leaves the DOM.
+     */
+    dispose() {
+      document.removeEventListener("pointerdown", this.boundResume, { capture: true });
+      document.removeEventListener("keydown", this.boundResume, { capture: true });
+      this.bypass();
+      try {
+        this.sourceNode?.disconnect();
+        this.delayNode?.disconnect();
+        this.audioContext?.close();
+      } catch {
+      }
+      this.sourceNode = null;
+      this.delayNode = null;
+      this.audioContext = null;
+      this.isAttached = false;
+    }
+  };
+
+  // src/shared/IrisEyeRenderer.js
+  var IrisEyeRenderer = class _IrisEyeRenderer {
+    /**
+     * Draws all normalized iris masks onto a 2D canvas context mapped inside contentRect.
+     * Respects eyelid clip polygons and configures alpha opacity per eye.
+     */
+    static drawIrisMasks(ctx, masks, contentRect, maskOpacity = 1) {
+      if (!ctx || !Array.isArray(masks) || !masks.length) return;
+      ctx.save();
+      ctx.globalAlpha = maskOpacity;
+      for (const mask of masks) {
+        const mapped = mask.toRenderRectPixels(contentRect);
+        if (mapped.rx <= 0 || mapped.ry <= 0) continue;
+        ctx.save();
+        if (mapped.clipPolygon.length >= 3) {
+          ctx.beginPath();
+          ctx.moveTo(mapped.clipPolygon[0][0], mapped.clipPolygon[0][1]);
+          for (let i = 1; i < mapped.clipPolygon.length; i++) {
+            ctx.lineTo(mapped.clipPolygon[i][0], mapped.clipPolygon[i][1]);
+          }
+          ctx.closePath();
+          ctx.clip();
+        }
+        _IrisEyeRenderer.drawSingleContactIris(ctx, mapped.cx, mapped.cy, mapped.rx, mapped.ry, mapped.rotationRad);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+    /**
+     * Paints one oriented elliptical black contact lens with radial pupil depth, soft rim fade, and specular catchlight.
+     * Rotates to head tilt angle and scales axes so perspective-foreshortened irises match turned faces cleanly.
+     */
+    static drawSingleContactIris(ctx, cx, cy, rx, ry, rotationRad = 0) {
+      const outerR = Math.max(rx, ry);
+      if (outerR <= 0) return;
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (rotationRad) {
+        ctx.rotate(rotationRad);
+      }
+      ctx.scale(rx / outerR, ry / outerR);
+      const irisGradient = ctx.createRadialGradient(0, 0, outerR * 0.08, 0, 0, outerR);
+      irisGradient.addColorStop(0, "#030305");
+      irisGradient.addColorStop(0.42, "#07080b");
+      irisGradient.addColorStop(0.8, "#0d0f14");
+      irisGradient.addColorStop(0.94, "rgba(13, 15, 20, 0.88)");
+      irisGradient.addColorStop(1, "rgba(16, 18, 24, 0.22)");
+      ctx.fillStyle = irisGradient;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+      ctx.fill();
+      if (outerR >= 3.5) {
+        _IrisEyeRenderer.drawCornealHighlights(ctx, outerR);
+      }
+      ctx.restore();
+    }
+    /**
+     * Adds subtle wet corneal reflections over the dark contact lens so the eye keeps natural surface gloss.
+     * Uses an upper-left primary glint plus a faint lower-right bounce proportional to iris radius.
+     */
+    static drawCornealHighlights(ctx, outerR) {
+      const gx = -outerR * 0.3;
+      const gy = -outerR * 0.28;
+      const gr = Math.max(1.1, outerR * 0.2);
+      const primaryGlint = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+      primaryGlint.addColorStop(0, "rgba(255, 255, 255, 0.42)");
+      primaryGlint.addColorStop(0.45, "rgba(232, 240, 255, 0.16)");
+      primaryGlint.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = primaryGlint;
+      ctx.beginPath();
+      ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+      ctx.fill();
+      const bx = outerR * 0.22;
+      const by = outerR * 0.24;
+      const br = Math.max(1.2, outerR * 0.32);
+      const bounceGlow = ctx.createRadialGradient(bx, by, 0, bx, by, br);
+      bounceGlow.addColorStop(0, "rgba(205, 220, 245, 0.10)");
+      bounceGlow.addColorStop(1, "rgba(205, 220, 245, 0)");
+      ctx.fillStyle = bounceGlow;
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  // src/shared/DebugOverlayRenderer.js
+  var DebugOverlayRenderer = class _DebugOverlayRenderer {
+    static GENDER_LABELS = { female: "vrouw", male: "man", unknown: "onbekend" };
+    /**
+     * Draws enabled diagnostic layers for each detected face inside contentRect.
+     * Allows toggling BlazeFace/gender boxes, FaceMesh dots, eyelid contours, and iris points independently.
+     */
+    static drawDebugFaces(ctx, debugFaces, contentRect, {
+      showBoxes = true,
+      showFaceMesh = true,
+      showEyes = true,
+      showIrises = true,
+      minLabelY = 0,
+      fontSize = 11,
+      dotScale = 1
+    } = {}) {
+      if (!ctx || !Array.isArray(debugFaces) || !debugFaces.length) return;
+      if (!showBoxes && !showFaceMesh && !showEyes && !showIrises) return;
+      ctx.save();
+      ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
+      ctx.lineWidth = 2;
+      for (const face of debugFaces) {
+        if (showFaceMesh) {
+          _DebugOverlayRenderer.drawDotLayer(ctx, face.features, contentRect, "#fde047", 1.3 * dotScale);
+        }
+        if (showEyes) {
+          _DebugOverlayRenderer.drawDotLayer(ctx, face.eyes, contentRect, "#38bdf8", 2 * dotScale);
+        }
+        if (showIrises) {
+          _DebugOverlayRenderer.drawDotLayer(ctx, face.irises, contentRect, "#f43f5e", 2.6 * dotScale);
+        }
+        if (showBoxes) {
+          _DebugOverlayRenderer.drawFaceBox(ctx, face, contentRect, minLabelY, fontSize);
+        }
+      }
+      ctx.restore();
+    }
+    /**
+     * Draws the face detection bounding box and gender classification confidence badge.
+     * Uses green when the face qualifies for masking and amber when below threshold or male.
+     */
+    static drawFaceBox(ctx, face, contentRect, minLabelY, fontSize) {
+      const [nx = 0, ny = 0, nw = 0, nh = 0] = face.box ?? [];
+      const x = contentRect.x + nx * contentRect.width;
+      const y = contentRect.y + ny * contentRect.height;
+      const w = nw * contentRect.width;
+      const h = nh * contentRect.height;
+      const color = face.masked ? "#10b981" : "#f59e0b";
+      const genderText = _DebugOverlayRenderer.GENDER_LABELS[face.gender] ?? face.gender;
+      const label = `${genderText} ${Math.round((face.genderScore ?? 0) * 100)}%`;
+      ctx.strokeStyle = color;
+      ctx.strokeRect(x, y, w, h);
+      const badgeH = fontSize + 6;
+      const labelY = Math.max(minLabelY, y - badgeH - 1);
+      const textWidth = ctx.measureText(label).width;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, labelY, textWidth + 8, badgeH);
+      ctx.fillStyle = "#0f172a";
+      ctx.fillText(label, x + 4, labelY + fontSize + 1);
+    }
+    /**
+     * Plots normalized [nx, ny] neural-network landmark points onto the target canvas context.
+     * Pure drawing helper shared across live overlay and buffered video frames.
+     */
+    static drawDotLayer(ctx, points, contentRect, color, radius) {
+      if (!Array.isArray(points) || !points.length) return;
+      ctx.fillStyle = color;
+      for (const [nx, ny] of points) {
+        const px = contentRect.x + nx * contentRect.width;
+        const py = contentRect.y + ny * contentRect.height;
+        ctx.beginPath();
+        ctx.arc(px, py, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  };
+
+  // src/content/SyncedVideoBuffer.js
+  var SyncedVideoBuffer = class _SyncedVideoBuffer {
+    static MAX_BUFFER_FRAMES = 44;
+    static MAX_HISTORY_SAMPLES = 36;
+    static MAX_INTERPOLATION_LINK = 0.22;
+    static MAX_CARRY_FORWARD_MS = 800;
+    /**
+     * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
+     * Uses SmoothFrames-style sibling placement so YouTube controls render above without a bottom seam.
+     */
+    constructor(videoElement = null) {
+      this.video = videoElement;
+      this.frames = [];
+      this.analyzedHistory = [];
+      this.canvas = null;
+      this.context = null;
+      this.resizeObserver = null;
+      this.isVisibleOnScreen = false;
+      this.isCapturing = false;
+    }
+    /**
+     * Copies the current video frame via createImageBitmap bounded to renderDimension to prevent VRAM stalls.
+     * Guards against overlapping async copies and closes evicted bitmaps immediately.
+     */
+    async pushCurrentFrame(capturedAt, renderDimension = 0) {
+      if (!this.video?.videoWidth || !this.video?.videoHeight || this.isCapturing) return;
+      this.isCapturing = true;
+      try {
+        const vw = this.video.videoWidth;
+        const vh = this.video.videoHeight;
+        const maxDim = renderDimension === 0 ? 1920 : Math.max(360, Number(renderDimension) || 1920);
+        const scale = Math.min(1, maxDim / Math.max(vw, vh));
+        const targetW = Math.max(1, Math.round(vw * scale));
+        const targetH = Math.max(1, Math.round(vh * scale));
+        let frameHandle;
+        if (scale < 0.99) {
+          try {
+            frameHandle = await createImageBitmap(this.video, {
+              resizeWidth: targetW,
+              resizeHeight: targetH,
+              resizeQuality: "medium"
+            });
+          } catch {
+            frameHandle = await createImageBitmap(this.video);
+          }
+        } else {
+          frameHandle = await createImageBitmap(this.video);
+        }
+        this.frames.push({
+          handle: frameHandle,
+          capturedAt,
+          width: frameHandle.width || vw,
+          height: frameHandle.height || vh
+        });
+        while (this.frames.length > _SyncedVideoBuffer.MAX_BUFFER_FRAMES) {
+          const evicted = this.frames.shift();
+          evicted?.handle?.close();
+        }
+      } finally {
+        this.isCapturing = false;
+      }
+    }
+    /**
+     * Records a completed AI inference sample in chronological history for per-frame interpolation.
+     * Trims old history entries beyond MAX_HISTORY_SAMPLES to keep memory constant.
+     */
+    attachAnalysisResult(capturedAt, masks, debugFaces = []) {
+      this.analyzedHistory.push({ capturedAt, masks: masks ?? [], debugFaces: debugFaces ?? [] });
+      this.analyzedHistory.sort((a, b) => a.capturedAt - b.capturedAt);
+      while (this.analyzedHistory.length > _SyncedVideoBuffer.MAX_HISTORY_SAMPLES) {
+        this.analyzedHistory.shift();
+      }
+    }
+    /**
+     * Renders the delayed frame matching (now - delayMs) and its interpolated iris masks onto the sibling canvas.
+     * Respects selective debug layers and optional mask hiding while calibrating dots on bare eyes.
+     */
+    renderDelayedFrame(now, delayMs, {
+      maskOpacity = 1,
+      debugOverlay = false,
+      debugShowBoxes = true,
+      debugShowFaceMesh = true,
+      debugShowEyes = true,
+      debugShowIrises = true,
+      debugHideMasks = false,
+      renderDimension = 0
+    } = {}) {
+      if (!this.frames.length) return false;
+      const targetTime = now - delayMs;
+      const entry = this.pickFrameForTime(targetTime);
+      if (!entry) return false;
+      this.ensureCanvasOverlay();
+      this.syncCanvasLayout();
+      const maxRenderDim = renderDimension === 0 ? 2560 : Math.max(360, Number(renderDimension) || 1920);
+      const scale = Math.min(1, maxRenderDim / Math.max(entry.width, entry.height));
+      const targetW = Math.max(1, Math.round(entry.width * scale));
+      const targetH = Math.max(1, Math.round(entry.height * scale));
+      if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+        this.canvas.width = targetW;
+        this.canvas.height = targetH;
+      }
+      this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
+      const { masks, debugFaces } = this.getMasksForTimestamp(entry.capturedAt);
+      if (!(debugOverlay && debugHideMasks)) {
+        this.drawMasksOnFrame(masks, targetW, targetH, maskOpacity);
+      }
+      if (debugOverlay && debugFaces.length > 0) {
+        DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
+          showBoxes: debugShowBoxes,
+          showFaceMesh: debugShowFaceMesh,
+          showEyes: debugShowEyes,
+          showIrises: debugShowIrises,
+          minLabelY: 0,
+          fontSize: 12,
+          dotScale: 1
+        });
+      }
+      this.showCanvas();
+      this.pruneConsumedFrames(entry.capturedAt - 120);
+      return true;
+    }
+    /**
+     * Computes exact or linearly interpolated iris masks and debug faces for any buffered frame timestamp.
+     * Ensures intermediate frames between AI inferences receive smooth, continuous iris coverage.
+     */
+    getMasksForTimestamp(timestamp) {
+      const history = this.analyzedHistory;
+      if (!history.length) return { masks: [], debugFaces: [] };
+      let before = null;
+      let after = null;
+      for (const sample of history) {
+        if (sample.capturedAt <= timestamp) before = sample;
+        if (sample.capturedAt >= timestamp) {
+          after = sample;
+          break;
+        }
+      }
+      if (before && after) {
+        if (before === after || after.capturedAt === before.capturedAt) {
+          return { masks: before.masks, debugFaces: before.debugFaces };
+        }
+        const alpha = (timestamp - before.capturedAt) / (after.capturedAt - before.capturedAt);
+        return {
+          masks: this.interpolateMasks(before.masks, after.masks, alpha),
+          debugFaces: alpha < 0.5 ? before.debugFaces : after.debugFaces
+        };
+      }
+      if (before) {
+        if (timestamp - before.capturedAt <= _SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) {
+          return { masks: before.masks, debugFaces: before.debugFaces };
+        }
+        return { masks: [], debugFaces: [] };
+      }
+      return { masks: after.masks, debugFaces: after.debugFaces };
+    }
+    /**
+     * Linearly interpolates each iris mask from prevMasks toward its nearest match in nextMasks.
+     * Preserves matching eyelid polygons when point counts align.
+     */
+    interpolateMasks(prevMasks, nextMasks, alpha) {
+      if (!prevMasks.length) return alpha > 0.5 ? nextMasks : [];
+      if (!nextMasks.length) return alpha < 0.5 ? prevMasks : [];
+      const t = Math.min(1, Math.max(0, alpha));
+      const usedNext = /* @__PURE__ */ new Set();
+      const interpolated = [];
+      for (const prev of prevMasks) {
+        let bestIdx = -1;
+        let bestDist = _SyncedVideoBuffer.MAX_INTERPOLATION_LINK;
+        for (let i = 0; i < nextMasks.length; i++) {
+          if (usedNext.has(i)) continue;
+          const dist = Math.hypot(nextMasks[i].cx - prev.cx, nextMasks[i].cy - prev.cy);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx < 0) {
+          if (t < 0.5) interpolated.push(prev);
+          continue;
+        }
+        usedNext.add(bestIdx);
+        const next = nextMasks[bestIdx];
+        const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === next.eyelidPolygon.length ? prev.eyelidPolygon.map(([px, py], idx) => [
+          px + (next.eyelidPolygon[idx][0] - px) * t,
+          py + (next.eyelidPolygon[idx][1] - py) * t
+        ]) : t < 0.5 ? prev.eyelidPolygon : next.eyelidPolygon;
+        interpolated.push(new IrisMaskGeometry({
+          cx: prev.cx + (next.cx - prev.cx) * t,
+          cy: prev.cy + (next.cy - prev.cy) * t,
+          rx: prev.rx + (next.rx - prev.rx) * t,
+          ry: prev.ry + (next.ry - prev.ry) * t,
+          rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
+          eyelidPolygon
+        }));
+      }
+      for (let i = 0; i < nextMasks.length; i++) {
+        if (!usedNext.has(i) && t >= 0.5) {
+          interpolated.push(nextMasks[i]);
+        }
+      }
+      return interpolated;
+    }
+    /**
+     * Selects the buffered frame closest to targetTime without exceeding it when earlier frames exist.
+     * Falls back to the oldest available frame during initial buffer fill.
+     */
+    pickFrameForTime(targetTime) {
+      if (this.frames.length === 0) return null;
+      let chosen = this.frames[0];
+      for (const entry of this.frames) {
+        if (entry.capturedAt <= targetTime) {
+          chosen = entry;
+        } else {
+          break;
+        }
+      }
+      return chosen;
+    }
+    /**
+     * Closes and removes frames older than cutoffTime that have already been displayed.
+     * Keeps at least the most recent frame so pauses do not blank the buffer prematurely.
+     */
+    pruneConsumedFrames(cutoffTime) {
+      while (this.frames.length > 1 && this.frames[0].capturedAt < cutoffTime) {
+        const stale = this.frames.shift();
+        stale?.handle?.close();
+      }
+    }
+    /**
+     * Draws black contact-lens iris circles clipped to eyelid polygons directly onto the buffered video frame canvas.
+     * Delegates rendering to IrisEyeRenderer for consistent shading and zero spatial drift.
+     */
+    drawMasksOnFrame(masks, width, height, maskOpacity) {
+      IrisEyeRenderer.drawIrisMasks(this.context, masks, { x: 0, y: 0, width, height }, maskOpacity);
+    }
+    /**
+     * Creates the sibling overlay <canvas> inside the video's stacking context so player controls stay on top.
+     * Uses pointer-events: none and remains hidden until buffered frames are drawn.
+     */
+    ensureCanvasOverlay() {
+      if (this.canvas || !this.video) return;
+      const canvas = document.createElement("canvas");
+      canvas.setAttribute("data-iris-shield-video", "");
+      canvas.style.cssText = "position:absolute;pointer-events:none;background:#000;margin:0;padding:0;border:0;max-width:none;max-height:none;display:none;";
+      this.video.parentNode?.insertBefore(canvas, this.video.nextSibling);
+      this.canvas = canvas;
+      this.context = canvas.getContext("2d", { alpha: false });
+      if (typeof ResizeObserver !== "undefined") {
+        this.resizeObserver = new ResizeObserver(() => this.syncCanvasLayout());
+        this.resizeObserver.observe(this.video);
+      }
+    }
+    /**
+     * Synchronizes the buffered canvas CSS geometry, object-fit, transform, and z-index to the video element.
+     * Clips only native browser controls when video.controls is true so custom player overlays stay unobstructed.
+     */
+    syncCanvasLayout() {
+      if (!this.canvas || !this.video?.isConnected) return;
+      if (this.canvas.parentNode !== this.video.parentNode) {
+        this.video.parentNode?.insertBefore(this.canvas, this.video.nextSibling);
+      }
+      const cs = getComputedStyle(this.video);
+      const st = this.canvas.style;
+      st.left = `${this.video.offsetLeft}px`;
+      st.top = `${this.video.offsetTop}px`;
+      st.width = `${this.video.offsetWidth}px`;
+      st.height = `${this.video.offsetHeight}px`;
+      st.objectFit = cs.objectFit;
+      st.objectPosition = cs.objectPosition;
+      st.transform = cs.transform === "none" ? "" : cs.transform;
+      st.transformOrigin = cs.transformOrigin;
+      st.borderRadius = cs.borderRadius;
+      st.zIndex = cs.zIndex === "auto" ? "" : cs.zIndex;
+      st.clipPath = this.video.controls ? "inset(0 0 52px 0)" : "none";
+    }
+    /**
+     * Reveals the buffered video canvas over the video element.
+     * Avoids redundant style mutations when already visible.
+     */
+    showCanvas() {
+      if (!this.canvas || this.isVisibleOnScreen) return;
+      this.canvas.style.display = "block";
+      this.isVisibleOnScreen = true;
+    }
+    /**
+     * Hides the buffered video canvas so the underlying native video frame shows directly.
+     * Used when buffer sync is disabled, paused, or cleared after seeking.
+     */
+    hideCanvas() {
+      if (!this.canvas || !this.isVisibleOnScreen) return;
+      this.canvas.style.display = "none";
+      this.isVisibleOnScreen = false;
+    }
+    /**
+     * Closes every buffered ImageBitmap and clears history without removing the canvas element.
+     * Called on pause, seek, disable, or source change.
+     */
+    flush() {
+      for (const entry of this.frames) {
+        entry?.handle?.close();
+      }
+      this.frames = [];
+      this.analyzedHistory = [];
+      this.hideCanvas();
+    }
+    /**
+     * Releases all buffered ImageBitmaps, ResizeObserver, and removes the sibling canvas from the DOM.
+     * Called when VideoMediaTarget is disposed.
+     */
+    dispose() {
+      this.flush();
+      this.resizeObserver?.disconnect();
+      this.resizeObserver = null;
+      this.canvas?.remove();
+      this.canvas = null;
+      this.context = null;
+    }
+  };
+
+  // src/content/VideoMediaTarget.js
+  var VideoMediaTarget = class _VideoMediaTarget extends MediaTarget {
+    static nextMediaId = 0;
+    /**
+     * Initializes video tracking state, smoother, motion predictor, ImageBitmap buffer, and audio delay.
+     * Never mutates the webpage's video container DOM; OverlayCanvasHost handles all visual output.
+     */
+    constructor(element, callbacks) {
+      super(element, callbacks);
+      this.mediaId = `vid-${++_VideoMediaTarget.nextMediaId}`;
+      this.smoother = new TemporalIrisSmoother();
+      this.motionPredictor = new IrisMotionPredictor();
+      this.audioDelay = new SyncedAudioDelay(element);
+      this.videoBuffer = new SyncedVideoBuffer(element);
+      this.isBufferRenderingActive = false;
+      this.avgInferenceMs = 80;
+      this.lastInferenceAt = 0;
+      this.lastBufferPushAt = 0;
+      this.frameHandle = 0;
+      this.displayRafId = 0;
+      this.usesVideoFrameCallback = typeof element.requestVideoFrameCallback === "function";
+      this.isLoopRunning = false;
+      this.boundTriggerSingle = () => {
+        this.smoother.reset();
+        this.motionPredictor.resetMotion();
+        this.videoBuffer.flush();
+        this.setBufferRenderingActive(false);
+        this.requestSingleSample();
+      };
+      this.boundOnPlay = () => this.ensureLoopRunning();
+      this.boundOnPauseOrEnd = () => {
+        this.motionPredictor.resetMotion();
+        this.stopLoop();
+        this.videoBuffer.flush();
+        this.audioDelay.bypass();
+        this.setBufferRenderingActive(false);
+        this.requestSingleSample();
+      };
+    }
+    /**
+     * Attaches playback/seek/readiness listeners and starts frame sampling if visible and ready.
+     * Mutates event listeners on the tracked <video> element.
+     */
+    start() {
+      this.element.addEventListener("play", this.boundOnPlay);
+      this.element.addEventListener("playing", this.boundOnPlay);
+      this.element.addEventListener("pause", this.boundOnPauseOrEnd);
+      this.element.addEventListener("ended", this.boundOnPauseOrEnd);
+      this.element.addEventListener("seeked", this.boundTriggerSingle);
+      this.element.addEventListener("loadeddata", this.boundTriggerSingle);
+      this.element.addEventListener("loadedmetadata", this.boundTriggerSingle);
+      if (this.isVisible) {
+        if (!this.element.paused) this.ensureLoopRunning();
+        else this.requestSingleSample();
+      }
+    }
+    /**
+     * Applies updated buffer-sync, audio-delay, or threshold settings immediately.
+     * Flushes buffered frames and bypasses audio delay when buffer sync is turned off.
+     */
+    refreshForSettingsChange() {
+      const settings = this.callbacks.getSettings();
+      if (!settings.videoBufferSync) {
+        this.videoBuffer.flush();
+        this.audioDelay.bypass();
+        this.setBufferRenderingActive(false);
+      } else if (!this.element.paused && this.isVisible) {
+        this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
+      }
+      this.callbacks.onMasksUpdated(false);
+      if (this.isVisible && this.element.paused) {
+        this.requestSingleSample();
+      }
+    }
+    /**
+     * Detaches all video listeners, releases buffered bitmaps, closes Web Audio nodes, and clears masks.
+     * Calls base dispose() to prevent further inference callbacks.
+     */
+    dispose() {
+      this.stopLoop();
+      this.element.removeEventListener("play", this.boundOnPlay);
+      this.element.removeEventListener("playing", this.boundOnPlay);
+      this.element.removeEventListener("pause", this.boundOnPauseOrEnd);
+      this.element.removeEventListener("ended", this.boundOnPauseOrEnd);
+      this.element.removeEventListener("seeked", this.boundTriggerSingle);
+      this.element.removeEventListener("loadeddata", this.boundTriggerSingle);
+      this.element.removeEventListener("loadedmetadata", this.boundTriggerSingle);
+      this.smoother.reset();
+      this.motionPredictor.resetMotion();
+      this.videoBuffer.dispose();
+      this.audioDelay.dispose();
+      this.isBufferRenderingActive = false;
+      super.dispose();
+    }
+    /**
+     * Pauses continuous video inference and buffer capture when scrolled out of view.
+     * Conserves GPU/CPU resources on pages containing many embedded video players.
+     */
+    setVisible(visible) {
+      super.setVisible(visible);
+      if (!visible) {
+        this.stopLoop();
+        this.videoBuffer.flush();
+        this.audioDelay.bypass();
+        this.setBufferRenderingActive(false);
+        return;
+      }
+      if (!this.element.paused) {
+        this.ensureLoopRunning();
+      } else {
+        this.requestSingleSample();
+      }
+    }
+    /**
+     * Returns intrinsic pixel dimensions of the current video stream.
+     * Reads videoWidth and videoHeight from the HTMLVideoElement.
+     */
+    getIntrinsicSize() {
+      return {
+        width: this.element.videoWidth || 0,
+        height: this.element.videoHeight || 0
+      };
+    }
+    /**
+     * Returns the video-specific AI capture resolution configured in Advanced Options.
+     * Keeps video inference speed independent from full-detail photo analysis resolution.
+     */
+    getMaxInferenceDimension() {
+      return this.callbacks.getSettings().videoInferenceDimension ?? 640;
+    }
+    /**
+     * Returns false while SyncedVideoBuffer draws delayed frames and masks directly onto its sibling canvas.
+     * Prevents OverlayCanvasHost from drawing duplicate masks on top of the buffered video.
+     */
+    shouldDrawOnOverlayHost() {
+      return !this.isBufferRenderingActive;
+    }
+    /**
+     * Toggles whether SyncedVideoBuffer owns frame presentation and notifies OverlayCanvasHost.
+     * Triggers an immediate OverlayCanvasHost repaint when switching modes.
+     */
+    setBufferRenderingActive(active) {
+      if (this.isBufferRenderingActive === active) return;
+      this.isBufferRenderingActive = active;
+      this.callbacks.onMasksUpdated(false);
+    }
+    /**
+     * Computes effective buffer delay clamped to keep delayed frames safely behind measured AI inference latency.
+     * Prevents delayed frames from outrunning inference up to the 1000 ms maximum buffer limit.
+     */
+    getEffectiveDelayMs(settings) {
+      return Math.max(settings.videoBufferDelayMs, Math.min(1e3, Math.round(this.avgInferenceMs + 35)));
+    }
+    /**
+     * Returns motion-compensated smoothed iris masks during playback when buffer sync is inactive.
+     * Returns exact smoothed masks when paused.
+     */
+    getRenderableMasks(now = performance.now()) {
+      const enabled = !this.isBufferRenderingActive && !this.element.paused && !this.element.ended && Boolean(this.callbacks.getSettings().motionCompensation);
+      return this.motionPredictor.getPredictedMasks(now, enabled);
+    }
+    /**
+     * Starts the frame-sampling and 60 FPS overlay render loops if visible and playing.
+     * Avoids duplicate scheduling when loops are already active.
+     */
+    ensureLoopRunning() {
+      if (this.isDisposed || this.isProtected || !this.isVisible || this.isLoopRunning) return;
+      if (this.element.paused || this.element.ended) return;
+      this.isLoopRunning = true;
+      const settings = this.callbacks.getSettings();
+      if (settings.videoBufferSync) {
+        this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
+      }
+      this.scheduleNextTick();
+      this.scheduleDisplayTick();
+    }
+    /**
+     * Stops capture callbacks and display rAF loop while keeping paused masks visible.
+     * Cancels any pending video frame or animation frame handles cleanly.
+     */
+    stopLoop() {
+      this.isLoopRunning = false;
+      if (this.frameHandle) {
+        if (this.usesVideoFrameCallback && typeof this.element.cancelVideoFrameCallback === "function") {
+          this.element.cancelVideoFrameCallback(this.frameHandle);
+        } else {
+          cancelAnimationFrame(this.frameHandle);
+        }
+        this.frameHandle = 0;
+      }
+      if (this.displayRafId) {
+        cancelAnimationFrame(this.displayRafId);
+        this.displayRafId = 0;
+      }
+    }
+    /**
+     * Schedules the next frame capture callback on requestVideoFrameCallback (or rAF fallback).
+     * Copies non-blocking ImageBitmap frames into SyncedVideoBuffer when buffer sync is enabled.
+     */
+    scheduleNextTick() {
+      if (!this.isLoopRunning || this.isDisposed) return;
+      const onTick = async () => {
+        this.frameHandle = 0;
+        if (!this.isLoopRunning || this.isDisposed) return;
+        const settings = this.callbacks.getSettings();
+        if (settings.videoBufferSync && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
+          const now = performance.now();
+          const minPushGap = this.getEffectiveDelayMs(settings) >= 600 ? 28 : 0;
+          if (now - this.lastBufferPushAt >= minPushGap) {
+            this.lastBufferPushAt = now;
+            try {
+              await this.videoBuffer.pushCurrentFrame(now, settings.videoRenderDimension);
+            } catch (error) {
+              if (error?.name === "SecurityError") {
+                this.markProtectedStream();
+                return;
+              }
+            }
+          }
+        }
+        this.sampleCurrentFrameIfDue();
+        if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
+          this.scheduleNextTick();
+        } else {
+          this.isLoopRunning = false;
+        }
+      };
+      if (this.usesVideoFrameCallback) {
+        this.frameHandle = this.element.requestVideoFrameCallback(() => {
+          onTick();
+        });
+      } else {
+        this.frameHandle = requestAnimationFrame(() => {
+          onTick();
+        });
+      }
+    }
+    /**
+     * Schedules smooth 60 FPS Shadow-DOM repaints during playback for buffer sync or motion prediction.
+     * Ensures delayed video frames and predicted iris circles animate smoothly between inferences.
+     */
+    scheduleDisplayTick() {
+      if (!this.isLoopRunning || this.isDisposed || this.displayRafId) return;
+      this.displayRafId = requestAnimationFrame((now) => {
+        this.displayRafId = 0;
+        if (!this.isLoopRunning || this.isDisposed) return;
+        const settings = this.callbacks.getSettings();
+        const canUseBuffer = settings.videoBufferSync && !this.isProtected && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element && this.audioDelay.isReadyForVideoDelay();
+        if (canUseBuffer) {
+          const delayMs = this.getEffectiveDelayMs(settings);
+          this.audioDelay.syncDelay(delayMs);
+          const rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
+            maskOpacity: settings.maskOpacity,
+            debugOverlay: settings.debugOverlay,
+            debugShowBoxes: settings.debugShowBoxes,
+            debugShowFaceMesh: settings.debugShowFaceMesh,
+            debugShowEyes: settings.debugShowEyes,
+            debugShowIrises: settings.debugShowIrises,
+            debugHideMasks: settings.debugHideMasks,
+            renderDimension: settings.videoRenderDimension
+          });
+          this.setBufferRenderingActive(rendered);
+        } else {
+          this.videoBuffer.hideCanvas();
+          this.setBufferRenderingActive(false);
+          if (this.masks.length > 0 && settings.motionCompensation) {
+            this.callbacks.onMasksUpdated(false);
+          }
+        }
+        if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
+          this.scheduleDisplayTick();
+        }
+      });
+    }
+    /**
+     * Runs one-off frame analysis on paused, loaded, or freshly seeked visible videos.
+     * Ensures paused video frames still receive accurate iris masks.
+     */
+    async requestSingleSample() {
+      if (this.isDisposed || this.isProtected || !this.isVisible) return;
+      this.lastInferenceAt = 0;
+      await this.sampleCurrentFrameIfDue();
+    }
+    /**
+     * Captures and analyzes the current video frame when throttling and readiness conditions are met.
+     * Feeds TemporalIrisSmoother, IrisMotionPredictor, and SyncedVideoBuffer with exact timestamps.
+     */
+    async sampleCurrentFrameIfDue() {
+      if (this.isDisposed || this.isProtected || this.isAnalyzing || !this.isVisible) return;
+      if (this.element.readyState < 2 || !this.hasAnalyzableSize()) return;
+      const intervalMs = this.callbacks.getSettings().videoIntervalMs ?? 16;
+      const capturedAt = performance.now();
+      if (capturedAt - this.lastInferenceAt < intervalMs) return;
+      this.isAnalyzing = true;
+      this.lastInferenceAt = capturedAt;
+      try {
+        const dataUrl = this.captureElementAsDataUrl();
+        if (!dataUrl || this.isDisposed) return;
+        const { masks, femaleFaceCount, debugFaces } = await this.callbacks.analyzeFrame(dataUrl, {
+          mediaId: this.mediaId,
+          maxInferenceDimension: this.getMaxInferenceDimension()
+        });
+        if (!this.isDisposed) {
+          const roundTripMs = performance.now() - capturedAt;
+          this.avgInferenceMs = this.avgInferenceMs * 0.7 + roundTripMs * 0.3;
+          this.videoBuffer.attachAnalysisResult(capturedAt, masks, debugFaces);
+          const smoothed = this.smoother.update(masks, performance.now());
+          this.motionPredictor.updateSample(smoothed, capturedAt);
+          this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces);
+        }
+      } catch (error) {
+        if (error?.name === "SecurityError") {
+          this.markProtectedStream();
+        }
+      } finally {
+        this.isAnalyzing = false;
+      }
+    }
+    /**
+     * Marks a cross-origin or DRM-protected video stream as protected and releases buffer resources.
+     * Restores native audio and stops inference cleanly without breaking video playback.
+     */
+    markProtectedStream() {
+      this.isProtected = true;
+      this.stopLoop();
+      this.smoother.reset();
+      this.motionPredictor.resetMotion();
+      this.videoBuffer.dispose();
+      this.audioDelay.bypass();
+      this.setBufferRenderingActive(false);
+      this.applyAnalysisResult([], 0, []);
+    }
+  };
+
+  // src/content/MediaObserver.js
+  var MediaObserver = class _MediaObserver {
+    static RESCAN_INTERVAL_MS = 1500;
+    static VIEWPORT_MARGIN_PX = 150;
+    /**
+     * Initializes target registry, shadow root observer cache, and lifecycle callbacks.
+     * Uses direct bounding-box visibility checks instead of IntersectionObserver so occluded/iframe media never stalls.
+     */
+    constructor(callbacks) {
+      this.callbacks = callbacks;
+      this.targets = /* @__PURE__ */ new Map();
+      this.shadowObservers = /* @__PURE__ */ new WeakMap();
+      this.mutationObserver = null;
+      this.rescanTimer = 0;
+      this.visibilityRaf = 0;
+      this.boundScheduleVisibility = () => this.scheduleVisibilitySync();
+    }
+    /**
+     * Starts observing existing and future <img> and <video> elements within document.documentElement.
+     * Performs immediate viewport visibility sync plus periodic rescanning for dynamic SPAs and players.
+     */
+    start() {
+      if (this.mutationObserver) return;
+      this.mutationObserver = this.createMutationObserver();
+      this.scanSubtree(document.body ?? document.documentElement);
+      this.mutationObserver.observe(document.documentElement, { childList: true, subtree: true });
+      window.addEventListener("scroll", this.boundScheduleVisibility, { capture: true, passive: true });
+      window.addEventListener("resize", this.boundScheduleVisibility, { passive: true });
+      this.rescanTimer = window.setInterval(() => {
+        this.scanSubtree(document.body ?? document.documentElement);
+        this.pruneDisconnectedTargets();
+        this.syncAllVisibility();
+      }, _MediaObserver.RESCAN_INTERVAL_MS);
+      this.syncAllVisibility();
+      this.callbacks.onMasksUpdated();
+    }
+    /**
+     * Creates a MutationObserver that registers added media and disposes removed elements.
+     * Shared between documentElement and any discovered open shadowRoot subtrees.
+     */
+    createMutationObserver() {
+      return new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          for (const node of mutation.addedNodes) {
+            this.scanSubtree(node);
+          }
+          for (const node of mutation.removedNodes) {
+            this.removeSubtree(node);
+          }
+        }
+        this.syncAllVisibility();
+      });
+    }
+    /**
+     * Stops all DOM observers, timers, and scroll listeners, and disposes every tracked MediaTarget.
+     * Frees listeners and clears cached masks when disabled or paused on the current site.
+     */
+    stop() {
+      this.mutationObserver?.disconnect();
+      this.mutationObserver = null;
+      if (this.rescanTimer) {
+        clearInterval(this.rescanTimer);
+        this.rescanTimer = 0;
+      }
+      if (this.visibilityRaf) {
+        cancelAnimationFrame(this.visibilityRaf);
+        this.visibilityRaf = 0;
+      }
+      window.removeEventListener("scroll", this.boundScheduleVisibility, { capture: true });
+      window.removeEventListener("resize", this.boundScheduleVisibility);
+      for (const target of this.targets.values()) {
+        target.dispose();
+      }
+      this.targets.clear();
+    }
+    /**
+     * Returns an array of all currently tracked MediaTarget instances.
+     * Used by OverlayCanvasHost and ContentController to draw masks and aggregate stats.
+     */
+    getTargets() {
+      return Array.from(this.targets.values());
+    }
+    /**
+     * Coalesces scroll/resize visibility checks into a single requestAnimationFrame pass.
+     * Prevents redundant getBoundingClientRect calls during rapid scrolling.
+     */
+    scheduleVisibilitySync() {
+      if (this.visibilityRaf) return;
+      this.visibilityRaf = requestAnimationFrame(() => {
+        this.visibilityRaf = 0;
+        this.syncAllVisibility();
+      });
+    }
+    /**
+     * Updates visibility state on all tracked targets based on their current viewport bounding boxes.
+     * Avoids IntersectionObserver stalls in occluded tabs, transformed players, or nested iframes.
+     */
+    syncAllVisibility() {
+      for (const target of this.targets.values()) {
+        if (!target.element.isConnected) continue;
+        const visible = this.isElementNearViewport(target.element);
+        if (visible !== target.isVisible) {
+          target.setVisible(visible);
+        }
+      }
+    }
+    /**
+     * Checks whether an element has non-zero layout dimensions and lies within the viewport plus margin.
+     * Pure geometry check replacing async IntersectionObserver callbacks.
+     */
+    isElementNearViewport(element) {
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const margin = _MediaObserver.VIEWPORT_MARGIN_PX;
+      const viewW = window.innerWidth || document.documentElement.clientWidth || 0;
+      const viewH = window.innerHeight || document.documentElement.clientHeight || 0;
+      return rect.bottom >= -margin && rect.top <= viewH + margin && rect.right >= -margin && rect.left <= viewW + margin;
+    }
+    /**
+     * Disposes and removes targets whose DOM elements have been detached outside MutationObserver scope.
+     * Keeps tracked target memory bounded during SPA route transitions.
+     */
+    pruneDisconnectedTargets() {
+      for (const [element, target] of this.targets.entries()) {
+        if (element.isConnected) continue;
+        target.dispose();
+        this.targets.delete(element);
+        this.callbacks.onMasksUpdated();
+      }
+    }
+    /**
+     * Walks an added DOM subtree and any open Shadow DOM roots to register <img> and <video> elements.
+     * Ignores non-element nodes such as text and comment nodes.
+     */
+    scanSubtree(rootNode) {
+      if (!rootNode) return;
+      if (rootNode instanceof ShadowRoot) {
+        this.observeShadowRoot(rootNode);
+        for (const child of rootNode.children) {
+          this.scanSubtree(child);
+        }
+        return;
+      }
+      if (!(rootNode instanceof Element)) return;
+      if (rootNode.matches("img, video")) this.registerElement(rootNode);
+      if (rootNode.shadowRoot) this.scanSubtree(rootNode.shadowRoot);
+      const descendants = rootNode.querySelectorAll("*");
+      for (const el of descendants) {
+        if (el.matches("img, video")) this.registerElement(el);
+        if (el.shadowRoot) this.scanSubtree(el.shadowRoot);
+      }
+    }
+    /**
+     * Attaches a MutationObserver to an open ShadowRoot once so dynamically inserted media inside components is tracked.
+     * Uses a WeakMap to avoid duplicate observers on the same shadowRoot.
+     */
+    observeShadowRoot(shadowRoot) {
+      if (this.shadowObservers.has(shadowRoot)) return;
+      const observer = this.createMutationObserver();
+      observer.observe(shadowRoot, { childList: true, subtree: true });
+      this.shadowObservers.set(shadowRoot, observer);
+    }
+    /**
+     * Walks a removed DOM subtree to dispose and unregister detached <img> and <video> elements.
+     * Prevents memory leaks and ghost masks on single-page apps and infinite scrolls.
+     */
+    removeSubtree(rootNode) {
+      if (!(rootNode instanceof Element)) return;
+      if (rootNode.matches("img, video")) this.unregisterElement(rootNode);
+      const descendants = rootNode.querySelectorAll("img, video");
+      for (const el of descendants) {
+        this.unregisterElement(el);
+      }
+    }
+    /**
+     * Instantiates the appropriate MediaTarget subclass for an <img> or <video> element.
+     * Immediately evaluates viewport visibility and starts element lifecycle tracking.
+     */
+    registerElement(element) {
+      if (this.targets.has(element)) return;
+      const target = element instanceof HTMLVideoElement ? new VideoMediaTarget(element, this.callbacks) : new ImageMediaTarget(element, this.callbacks);
+      this.targets.set(element, target);
+      target.setVisible(this.isElementNearViewport(element));
+      target.start();
+      this.callbacks.onMasksUpdated();
+    }
+    /**
+     * Unregisters and disposes a removed media element and notifies the overlay renderer.
+     * Cleans up target resources immediately upon DOM removal.
+     */
+    unregisterElement(element) {
+      const target = this.targets.get(element);
+      if (!target) return;
+      target.dispose();
+      this.targets.delete(element);
+      this.callbacks.onMasksUpdated();
+    }
+  };
+
+  // src/content/MediaCoordinateMapper.js
+  var MediaCoordinateMapper = class {
+    /**
+     * Computes the rendered media content rectangle inside an element's bounding box.
+     * Accounts for object-fit (fill, contain, cover, none, scale-down) and percentage object-position.
+     */
+    computeContentRect(elementRect, naturalWidth, naturalHeight, objectFit = "fill", objectPosition = "50% 50%") {
+      const { left, top, width, height } = elementRect;
+      if (!width || !height || !naturalWidth || !naturalHeight || objectFit === "fill") {
+        return { x: left, y: top, width, height };
+      }
+      const fitResolvers = {
+        contain: () => {
+          const scale = Math.min(width / naturalWidth, height / naturalHeight);
+          return { contentWidth: naturalWidth * scale, contentHeight: naturalHeight * scale };
+        },
+        cover: () => {
+          const scale = Math.max(width / naturalWidth, height / naturalHeight);
+          return { contentWidth: naturalWidth * scale, contentHeight: naturalHeight * scale };
+        },
+        none: () => ({ contentWidth: naturalWidth, contentHeight: naturalHeight }),
+        "scale-down": () => {
+          const scale = Math.min(1, width / naturalWidth, height / naturalHeight);
+          return { contentWidth: naturalWidth * scale, contentHeight: naturalHeight * scale };
+        }
+      };
+      const resolveSize = fitResolvers[objectFit] ?? fitResolvers.fill;
+      if (!fitResolvers[objectFit]) return { x: left, y: top, width, height };
+      const { contentWidth, contentHeight } = resolveSize();
+      const [posX, posY] = this.parseObjectPosition(objectPosition, width - contentWidth, height - contentHeight);
+      return {
+        x: left + posX,
+        y: top + posY,
+        width: contentWidth,
+        height: contentHeight
+      };
+    }
+    /**
+     * Parses computed CSS object-position values (percentages, keywords, or px) into pixel offsets.
+     * Falls back to centered alignment when unknown CSS units are encountered.
+     */
+    parseObjectPosition(objectPosition, slackX = 0, slackY = 0) {
+      const keywordMap = { left: 0, top: 0, center: 0.5, right: 1, bottom: 1 };
+      const tokens = String(objectPosition ?? "50% 50%").trim().split(/\s+/);
+      const parseToken = (token, slack) => {
+        if (!token) return slack * 0.5;
+        if (token in keywordMap) return slack * keywordMap[token];
+        if (token.endsWith("%")) {
+          const val = Number.parseFloat(token);
+          return Number.isFinite(val) ? slack * (val / 100) : slack * 0.5;
+        }
+        if (token.endsWith("px")) {
+          const px = Number.parseFloat(token);
+          return Number.isFinite(px) ? px : slack * 0.5;
+        }
+        return slack * 0.5;
+      };
+      return [parseToken(tokens[0], slackX), parseToken(tokens[1] ?? tokens[0], slackY)];
+    }
+    /**
+     * Maps an IrisMaskGeometry instance to viewport pixel coordinates for a DOM media element.
+     * Reads element bounding rect and computed object-fit styles without modifying the DOM.
+     */
+    mapGeometryToViewport(geometry, elementRect, naturalWidth, naturalHeight, computedStyle) {
+      const contentRect = this.computeContentRect(
+        elementRect,
+        naturalWidth,
+        naturalHeight,
+        computedStyle?.objectFit ?? "fill",
+        computedStyle?.objectPosition ?? "50% 50%"
+      );
+      return geometry.toRenderRectPixels(contentRect);
+    }
+  };
+
+  // src/content/OverlayCanvasHost.js
+  var OverlayCanvasHost = class _OverlayCanvasHost {
+    static HOST_TAG = "iris-shield-overlay";
+    /**
+     * Initializes the overlay host with a coordinate mapper and pending animation frame state.
+     * Defers DOM mounting until mount() is called by ContentController.
+     */
+    constructor(mapper = new MediaCoordinateMapper()) {
+      this.mapper = mapper;
+      this.hostElement = null;
+      this.shadowRoot = null;
+      this.canvas = null;
+      this.context = null;
+      this.rafId = 0;
+      this.activeTargetsProvider = () => [];
+      this.settingsProvider = () => ({ maskOpacity: 1, debugOverlay: false });
+      this.boundSchedule = () => this.scheduleRender();
+    }
+    /**
+     * Mounts a closed Shadow DOM overlay canvas onto document.documentElement and attaches viewport listeners.
+     * Uses pointer-events: none so page clicks, hovers, and video player controls stay unaffected.
+     */
+    mount(activeTargetsProvider, settingsProvider = () => ({ maskOpacity: 1, debugOverlay: false })) {
+      this.activeTargetsProvider = activeTargetsProvider;
+      this.settingsProvider = settingsProvider;
+      if (this.hostElement) return;
+      const host = document.createElement(_OverlayCanvasHost.HOST_TAG);
+      host.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483646;margin:0;padding:0;border:0;";
+      const shadow = host.attachShadow({ mode: "closed" });
+      const style = document.createElement("style");
+      style.textContent = `
+      /* [:host] - Non-interactive full-viewport container for iris masks */
+      :host {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 2147483646;
+      }
+      /* [canvas] - Full-viewport crisp drawing surface aligned to CSS pixels */
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+    `;
+      const canvas = document.createElement("canvas");
+      shadow.append(style, canvas);
+      (document.documentElement ?? document.body).appendChild(host);
+      this.hostElement = host;
+      this.shadowRoot = shadow;
+      this.canvas = canvas;
+      this.context = canvas.getContext("2d");
+      this.resizeCanvas();
+      window.addEventListener("scroll", this.boundSchedule, { capture: true, passive: true });
+      window.addEventListener("resize", this.boundSchedule, { passive: true });
+    }
+    /**
+     * Removes the Shadow DOM overlay host and detaches scroll/resize listeners from window.
+     * Clears pending animation frames when the extension is disabled or paused on a site.
+     */
+    unmount() {
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
+      window.removeEventListener("scroll", this.boundSchedule, { capture: true });
+      window.removeEventListener("resize", this.boundSchedule);
+      this.hostElement?.remove();
+      this.hostElement = null;
+      this.shadowRoot = null;
+      this.canvas = null;
+      this.context = null;
+    }
+    /**
+     * Coalesces multiple render triggers into a single requestAnimationFrame repaint.
+     * Prevents redundant canvas clears during rapid scrolling or video frame callbacks.
+     */
+    scheduleRender() {
+      if (!this.canvas || this.rafId) return;
+      this.rafId = requestAnimationFrame(() => {
+        this.rafId = 0;
+        this.render();
+      });
+    }
+    /**
+     * Synchronizes backing canvas resolution to window.devicePixelRatio for sharp iris edges.
+     * Resizes the canvas only when viewport dimensions or DPR actually change.
+     */
+    resizeCanvas() {
+      if (!this.canvas) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const targetWidth = Math.max(1, Math.round(window.innerWidth * dpr));
+      const targetHeight = Math.max(1, Math.round(window.innerHeight * dpr));
+      if (this.canvas.width !== targetWidth || this.canvas.height !== targetHeight) {
+        this.canvas.width = targetWidth;
+        this.canvas.height = targetHeight;
+      }
+      this.context?.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    /**
+     * Clears the overlay canvas and draws black iris circles and optional debug boxes for visible media.
+     * Clips drawings strictly inside each media element's viewport bounding rectangle.
+     */
+    render() {
+      if (!this.context || !this.canvas) return;
+      this.resizeCanvas();
+      const ctx = this.context;
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      const settings = this.settingsProvider();
+      const {
+        maskOpacity = 1,
+        debugOverlay = false,
+        debugShowBoxes = true,
+        debugShowFaceMesh = true,
+        debugShowEyes = true,
+        debugShowIrises = true,
+        debugHideMasks = false
+      } = settings;
+      const hideMasksForDebug = Boolean(debugOverlay && debugHideMasks);
+      const targets = this.activeTargetsProvider();
+      const now = performance.now();
+      for (const target of targets) {
+        if (!target.isVisible || !target.shouldDrawOnOverlayHost()) continue;
+        const renderMasks = hideMasksForDebug ? [] : target.getRenderableMasks(now);
+        const hasContent = renderMasks.length > 0 || debugOverlay && target.debugFaces.length > 0;
+        if (!hasContent) continue;
+        const rect = target.element.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) continue;
+        const { width: naturalWidth, height: naturalHeight } = target.getIntrinsicSize();
+        if (!naturalWidth || !naturalHeight) continue;
+        const computedStyle = getComputedStyle(target.element);
+        const contentRect = this.mapper.computeContentRect(
+          rect,
+          naturalWidth,
+          naturalHeight,
+          computedStyle.objectFit ?? "fill",
+          computedStyle.objectPosition ?? "50% 50%"
+        );
+        if (renderMasks.length > 0) {
+          this.drawTargetMasks(ctx, renderMasks, rect, contentRect, maskOpacity);
+        }
+        if (debugOverlay && target.debugFaces.length > 0) {
+          this.drawDebugBoxes(ctx, target.debugFaces, rect, contentRect, {
+            showBoxes: debugShowBoxes,
+            showFaceMesh: debugShowFaceMesh,
+            showEyes: debugShowEyes,
+            showIrises: debugShowIrises
+          });
+        }
+      }
+    }
+    /**
+     * Draws all iris masks belonging to one media element clipped to its viewport box and eyelid contours.
+     * Uses IrisEyeRenderer so live overlays render with realistic black contact-lens shading and specular gleam.
+     */
+    drawTargetMasks(ctx, masks, rect, contentRect, maskOpacity) {
+      if (!masks.length) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rect.left, rect.top, rect.width, rect.height);
+      ctx.clip();
+      IrisEyeRenderer.drawIrisMasks(ctx, masks, contentRect, maskOpacity);
+      ctx.restore();
+    }
+    /**
+     * Draws enabled diagnostic boxes and AI landmark layers clipped strictly inside the media rectangle.
+     * Delegates rendering to DebugOverlayRenderer so live overlays match buffered video frames.
+     */
+    drawDebugBoxes(ctx, debugFaces, rect, contentRect, layerOptions) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rect.left, rect.top, rect.width, rect.height);
+      ctx.clip();
+      DebugOverlayRenderer.drawDebugFaces(ctx, debugFaces, contentRect, {
+        ...layerOptions,
+        minLabelY: rect.top,
+        fontSize: 11,
+        dotScale: 1
+      });
+      ctx.restore();
+    }
+  };
+
+  // src/content/ContentController.js
+  var ContentController = class _ContentController {
+    static STATS_THROTTLE_MS = 250;
+    /**
+     * Initializes settings state, overlay host, media observer, and IPC helper bindings.
+     * Defers DOM attachment until start() confirms the extension is active on this hostname.
+     */
+    constructor() {
+      this.settings = new ExtensionSettings();
+      this.overlayHost = new OverlayCanvasHost();
+      this.isActive = false;
+      this.statsTimer = 0;
+      this.lastError = "";
+      this.offscreenReadyPromise = null;
+      this.mediaObserver = new MediaObserver({
+        analyzeFrame: (dataUrl, options) => this.analyzeFrame(dataUrl, options),
+        fetchCrossOriginImage: (imageUrl) => this.fetchCrossOriginImage(imageUrl),
+        onMasksUpdated: (syncStats = true) => this.handleMasksUpdated(syncStats),
+        getSettings: () => this.settings
+      });
+    }
+    /**
+     * Loads persisted settings, activates masking if enabled for the host, and subscribes to setting changes.
+     * Triggers live re-analysis on visible media whenever Advanced Options values change.
+     */
+    async start() {
+      this.settings = await ExtensionSettings.loadFromStorage();
+      await this.syncActiveState();
+      chrome.storage.onChanged.addListener(async (changes, areaName) => {
+        if (areaName !== "local" || !changes[ExtensionSettings.STORAGE_KEY]) return;
+        this.settings = new ExtensionSettings(changes[ExtensionSettings.STORAGE_KEY].newValue ?? {});
+        const toggled = await this.syncActiveState();
+        if (!toggled && this.isActive) {
+          this.overlayHost.scheduleRender();
+          for (const target of this.mediaObserver.getTargets()) {
+            target.refreshForSettingsChange();
+          }
+        }
+      });
+    }
+    /**
+     * Enables or disables the overlay host and media observer immediately based on current site settings.
+     * Starts offscreen preparation in parallel so media discovery is never blocked.
+     */
+    async syncActiveState() {
+      const shouldBeActive = this.settings.isActiveForHost(window.location.hostname);
+      if (shouldBeActive === this.isActive) return false;
+      this.isActive = shouldBeActive;
+      if (shouldBeActive) {
+        this.overlayHost.mount(
+          () => this.mediaObserver.getTargets(),
+          () => this.settings
+        );
+        this.mediaObserver.start();
+        this.overlayHost.scheduleRender();
+        this.ensureOffscreenReady().catch((error) => {
+          this.lastError = error?.message ?? "Analyse-engine kon niet starten";
+          this.reportTabStats();
+        });
+      } else {
+        this.mediaObserver.stop();
+        this.overlayHost.unmount();
+        this.offscreenReadyPromise = null;
+        await this.reportTabStats();
+      }
+      return true;
+    }
+    /**
+     * Requests BackgroundService to ensure the singleton offscreen inference document is ready.
+     * Shares one pending readiness promise across concurrent frame requests and resets on failure.
+     */
+    async ensureOffscreenReady() {
+      if (this.offscreenReadyPromise) return this.offscreenReadyPromise;
+      this.offscreenReadyPromise = (async () => {
+        const response = await chrome.runtime.sendMessage(
+          MessageProtocol.createMessage(MessageProtocol.TARGETS.BACKGROUND, MessageProtocol.TYPES.ENSURE_OFFSCREEN)
+        );
+        if (!response?.ok) {
+          throw new Error(response?.error ?? "Kan analyse-engine niet starten");
+        }
+      })();
+      try {
+        await this.offscreenReadyPromise;
+      } catch (error) {
+        this.offscreenReadyPromise = null;
+        throw error;
+      }
+    }
+    /**
+     * Sends a captured frame data URL plus tuning options to the offscreen analyzer.
+     * Ensures offscreen readiness, retries once if the offscreen document restarted, and records diagnostics.
+     */
+    async analyzeFrame(dataUrl, { mediaId = "", maxInferenceDimension } = {}) {
+      await this.ensureOffscreenReady();
+      const payload = MessageProtocol.createMessage(
+        MessageProtocol.TARGETS.OFFSCREEN,
+        MessageProtocol.TYPES.ANALYZE_FRAME,
+        {
+          dataUrl,
+          mediaId,
+          fastVideoTracking: this.settings.fastVideoTracking,
+          minFemaleConfidence: this.settings.minFemaleConfidence,
+          faceDetectorConfidence: this.settings.faceDetectorConfidence,
+          maskMode: this.settings.maskMode,
+          irisScale: this.settings.irisScale,
+          clipToEyelids: this.settings.clipToEyelids,
+          maxInferenceDimension: maxInferenceDimension ?? this.settings.maxInferenceDimension,
+          backend: this.settings.backend,
+          debugOverlay: this.settings.debugOverlay
+        }
+      );
+      let response;
+      try {
+        response = await chrome.runtime.sendMessage(payload);
+      } catch {
+        response = null;
+      }
+      if (!response) {
+        this.offscreenReadyPromise = null;
+        await this.ensureOffscreenReady();
+        response = await chrome.runtime.sendMessage(payload);
+      }
+      if (!response?.ok) {
+        const errMessage = response?.error ?? "Frame-analyse mislukt";
+        this.lastError = errMessage;
+        this.reportTabStats();
+        throw new Error(errMessage);
+      }
+      this.lastError = "";
+      const masks = (response.masks ?? []).map((raw) => IrisMaskGeometry.fromPlainObject(raw)).filter(Boolean);
+      return {
+        masks,
+        femaleFaceCount: Number(response.femaleFaceCount ?? 0),
+        debugFaces: Array.isArray(response.debugFaces) ? response.debugFaces : []
+      };
+    }
+    /**
+     * Requests BackgroundService to download a CORS-restricted image and return a base64 data URL.
+     * Used only as a fallback when direct canvas capture raises SecurityError.
+     */
+    async fetchCrossOriginImage(imageUrl) {
+      const response = await chrome.runtime.sendMessage(
+        MessageProtocol.createMessage(
+          MessageProtocol.TARGETS.BACKGROUND,
+          MessageProtocol.TYPES.FETCH_IMAGE_BASE64,
+          { imageUrl }
+        )
+      );
+      if (!response?.ok || !response.dataUrl) {
+        const error = new Error(response?.error ?? "Cross-origin afbeelding kon niet worden geladen");
+        error.isFetchError = true;
+        throw error;
+      }
+      return response.dataUrl;
+    }
+    /**
+     * Repaints the overlay canvas and optionally schedules a throttled tab statistics update.
+     * Skips stats IPC during high-frequency motion-prediction repaints between video inferences.
+     */
+    handleMasksUpdated(syncStats = true) {
+      this.overlayHost.scheduleRender();
+      if (!syncStats || this.statsTimer) return;
+      this.statsTimer = window.setTimeout(async () => {
+        this.statsTimer = 0;
+        await this.reportTabStats();
+      }, _ContentController.STATS_THROTTLE_MS);
+    }
+    /**
+     * Aggregates detected faces, masked irises, discovered media counts, and protected streams for this frame.
+     * Sends the summary to BackgroundService to update session stats and the toolbar badge.
+     */
+    async reportTabStats() {
+      const targets = this.mediaObserver.getTargets();
+      let femaleFaces = 0;
+      let maskedIrises = 0;
+      let protectedMedia = 0;
+      let discoveredImages = 0;
+      let discoveredVideos = 0;
+      for (const target of targets) {
+        femaleFaces += target.femaleFaceCount;
+        maskedIrises += target.masks.length;
+        if (target.isProtected) protectedMedia += 1;
+        if (target instanceof VideoMediaTarget) discoveredVideos += 1;
+        else discoveredImages += 1;
+      }
+      try {
+        await chrome.runtime.sendMessage(
+          MessageProtocol.createMessage(
+            MessageProtocol.TARGETS.BACKGROUND,
+            MessageProtocol.TYPES.UPDATE_TAB_STATS,
+            {
+              femaleFaces,
+              maskedIrises,
+              protectedMedia,
+              discoveredImages,
+              discoveredVideos,
+              lastError: this.lastError
+            }
+          )
+        );
+      } catch {
+      }
+    }
+  };
+
+  // src/content/index.js
+  if (!globalThis.__irisShieldContentLoaded) {
+    globalThis.__irisShieldContentLoaded = true;
+    const controller = new ContentController();
+    controller.start();
+  }
+})();

@@ -60,7 +60,7 @@ var ExtensionSettings = class _ExtensionSettings {
       videoIntervalMs: 16,
       fastVideoTracking: true,
       motionCompensation: true,
-      videoBufferSync: false,
+      videoBufferSync: true,
       videoBufferDelayMs: 300,
       minElementSizePx: 48,
       backend: "auto",
@@ -257,15 +257,16 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
   static MIN_EYE_OPENNESS = 0.11;
   static DEFAULT_EYELID_MARGIN = 0;
   /**
-   * Creates an IrisMaskGeometry value object with normalized center, radii, head tilt rotation, and eyelid clip polygon.
+   * Creates an IrisMaskGeometry value object with normalized center, radii, rotation, lighting, and eyelid clip polygon.
    * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
    */
-  constructor({ cx: cx2, cy: cy2, rx: rx2, ry: ry2, rotationRad = 0, eyelidPolygon = [] }) {
+  constructor({ cx: cx2, cy: cy2, rx: rx2, ry: ry2, rotationRad = 0, ambientLight = 0.65, eyelidPolygon = [] }) {
     this.cx = cx2;
     this.cy = cy2;
     this.rx = rx2;
     this.ry = ry2;
     this.rotationRad = Number.isFinite(rotationRad) ? rotationRad : 0;
+    this.ambientLight = Number.isFinite(ambientLight) ? Math.min(1, Math.max(0.15, ambientLight)) : 0.65;
     this.eyelidPolygon = eyelidPolygon;
   }
   /**
@@ -507,6 +508,7 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
       rx: Math.max(1.5, this.rx * width),
       ry: Math.max(1.5, this.ry * height),
       rotationRad: this.rotationRad,
+      ambientLight: this.ambientLight,
       clipPolygon: this.eyelidPolygon.map(([nx2, ny2]) => [x + nx2 * width, y8 + ny2 * height])
     };
   }
@@ -521,6 +523,7 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
       rx: this.rx,
       ry: this.ry,
       rotationRad: this.rotationRad,
+      ambientLight: this.ambientLight,
       eyelidPolygon: this.eyelidPolygon
     };
   }
@@ -47527,16 +47530,69 @@ var VideoGenderTracker = class _VideoGenderTracker {
   }
 };
 
+// src/offscreen/EyeLightingSampler.js
+var EyeLightingSampler = class _EyeLightingSampler {
+  static SAMPLE_SIZE = 8;
+  static DEFAULT_LIGHT = 0.65;
+  /**
+   * Initializes a tiny reusable 8x8 scratch canvas for fast zero-stall luminance readbacks.
+   * Defers canvas allocation cleanly when running outside a browser DOM environment.
+   */
+  constructor() {
+    this.canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
+    if (this.canvas) {
+      this.canvas.width = _EyeLightingSampler.SAMPLE_SIZE;
+      this.canvas.height = _EyeLightingSampler.SAMPLE_SIZE;
+      this.context = this.canvas.getContext("2d", { willReadFrequently: true });
+    } else {
+      this.context = null;
+    }
+  }
+  /**
+   * Measures average normalized ambient luminance around a mask's eye neighborhood in sourceCanvas.
+   * Returns a scalar in [0.15, 1.0] or DEFAULT_LIGHT when canvas pixels cannot be sampled.
+   */
+  sampleAroundMask(sourceCanvas, mask2, frameWidth, frameHeight) {
+    if (!this.context || !sourceCanvas || !mask2 || !frameWidth || !frameHeight) {
+      return _EyeLightingSampler.DEFAULT_LIGHT;
+    }
+    const halfW = Math.max(8, mask2.rx * frameWidth * 3);
+    const halfH = Math.max(8, mask2.ry * frameHeight * 3);
+    const cxPx = mask2.cx * frameWidth;
+    const cyPx = mask2.cy * frameHeight;
+    const sx2 = Math.max(0, Math.floor(cxPx - halfW));
+    const sy2 = Math.max(0, Math.floor(cyPx - halfH));
+    const sw2 = Math.max(2, Math.min(frameWidth - sx2, Math.ceil(halfW * 2)));
+    const sh2 = Math.max(2, Math.min(frameHeight - sy2, Math.ceil(halfH * 2)));
+    try {
+      const size2 = _EyeLightingSampler.SAMPLE_SIZE;
+      this.context.clearRect(0, 0, size2, size2);
+      this.context.drawImage(sourceCanvas, sx2, sy2, sw2, sh2, 0, 0, size2, size2);
+      const { data } = this.context.getImageData(0, 0, size2, size2);
+      let sum = 0;
+      const count2 = data.length / 4;
+      for (let i = 0; i < data.length; i += 4) {
+        sum += (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+      }
+      const avg = count2 > 0 ? sum / count2 : _EyeLightingSampler.DEFAULT_LIGHT;
+      return Math.min(1, Math.max(0.15, Math.round(avg * 100) / 100));
+    } catch {
+      return _EyeLightingSampler.DEFAULT_LIGHT;
+    }
+  }
+};
+
 // src/offscreen/OffscreenAnalyzer.js
 var OffscreenAnalyzer = class {
   /**
-   * Initializes the analyzer with an inference engine, frame decoder, gender tracker, and sequential queue.
+   * Initializes the analyzer with inference engine, decoder, gender tracker, lighting sampler, and queue.
    * Serializing requests prevents concurrent WebGL tensor allocation spikes across tabs.
    */
-  constructor(engine = new HumanInferenceEngine(), decoder = new ImageFrameDecoder(), genderTracker = new VideoGenderTracker()) {
+  constructor(engine = new HumanInferenceEngine(), decoder = new ImageFrameDecoder(), genderTracker = new VideoGenderTracker(), lightingSampler = new EyeLightingSampler()) {
     this.engine = engine;
     this.decoder = decoder;
     this.genderTracker = genderTracker;
+    this.lightingSampler = lightingSampler;
     this.queue = Promise.resolve();
     this.lastStatusReportAt = 0;
   }
@@ -47630,7 +47686,10 @@ var OffscreenAnalyzer = class {
     const matchingFaces = filter.filterFaces(allFaces);
     const masks = matchingFaces.flatMap(
       (face4) => IrisMaskGeometry.fromFaceResult(face4, width, height, { irisScale, irisRoundness, clipToEyelids, eyelidMargin })
-    ).map((geometry) => geometry.toPlainObject());
+    ).map((geometry) => {
+      geometry.ambientLight = this.lightingSampler.sampleAroundMask(canvas3, geometry, width, height);
+      return geometry.toPlainObject();
+    });
     const debugFaces = debugOverlay ? allFaces.map((face4) => this.buildDebugFaceRecord(face4, width, height, filter.isTargetFace(face4))) : [];
     await this.reportStatus({
       activeBackend: this.engine.activeBackend,

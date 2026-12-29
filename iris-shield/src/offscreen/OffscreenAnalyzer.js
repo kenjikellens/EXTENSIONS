@@ -5,23 +5,26 @@ import { FaceDebugSnapshot } from '../shared/FaceDebugSnapshot.js';
 import { HumanInferenceEngine } from './HumanInferenceEngine.js';
 import { ImageFrameDecoder } from './ImageFrameDecoder.js';
 import { VideoGenderTracker } from './VideoGenderTracker.js';
+import { EyeLightingSampler } from './EyeLightingSampler.js';
 
 /**
  * Handles offscreen inference requests, serializing WebGL calls and returning normalized iris masks.
  */
 export class OffscreenAnalyzer {
   /**
-   * Initializes the analyzer with an inference engine, frame decoder, gender tracker, and sequential queue.
+   * Initializes the analyzer with inference engine, decoder, gender tracker, lighting sampler, and queue.
    * Serializing requests prevents concurrent WebGL tensor allocation spikes across tabs.
    */
   constructor(
     engine = new HumanInferenceEngine(),
     decoder = new ImageFrameDecoder(),
     genderTracker = new VideoGenderTracker(),
+    lightingSampler = new EyeLightingSampler(),
   ) {
     this.engine = engine;
     this.decoder = decoder;
     this.genderTracker = genderTracker;
+    this.lightingSampler = lightingSampler;
     this.queue = Promise.resolve();
     this.lastStatusReportAt = 0;
   }
@@ -127,7 +130,10 @@ export class OffscreenAnalyzer {
       .flatMap((face) =>
         IrisMaskGeometry.fromFaceResult(face, width, height, { irisScale, irisRoundness, clipToEyelids, eyelidMargin }),
       )
-      .map((geometry) => geometry.toPlainObject());
+      .map((geometry) => {
+        geometry.ambientLight = this.lightingSampler.sampleAroundMask(canvas, geometry, width, height);
+        return geometry.toPlainObject();
+      });
 
     const debugFaces = debugOverlay
       ? allFaces.map((face) => this.buildDebugFaceRecord(face, width, height, filter.isTargetFace(face)))

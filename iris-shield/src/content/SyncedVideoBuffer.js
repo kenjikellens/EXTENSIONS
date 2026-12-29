@@ -164,25 +164,41 @@ export class SyncedVideoBuffer {
   }
 
   /**
-   * Computes exact or linearly interpolated iris masks and debug faces for any buffered frame timestamp.
-   * Ensures intermediate frames between AI inferences receive smooth, continuous iris coverage.
+   * Computes smoothly interpolated iris masks and debug faces for any buffered frame timestamp.
+   * Bridges brief single-frame misses across adjacent non-empty samples to prevent flicker.
    */
   getMasksForTimestamp(timestamp) {
     const history = this.analyzedHistory;
     if (!history.length) return { masks: [], debugFaces: [] };
 
-    let before = null;
-    let after = null;
-    for (const sample of history) {
-      if (sample.capturedAt <= timestamp) before = sample;
-      if (sample.capturedAt >= timestamp) {
-        after = sample;
+    let beforeIdx = -1;
+    let afterIdx = -1;
+    for (let i = 0; i < history.length; i++) {
+      if (history[i].capturedAt <= timestamp) beforeIdx = i;
+      if (history[i].capturedAt >= timestamp) {
+        afterIdx = i;
         break;
       }
     }
 
-    // With two reliable samples, interpolate through slow inference instead
-    // of freezing or dropping the masks in the middle of the interval.
+    let before = beforeIdx >= 0 ? history[beforeIdx] : null;
+    let after = afterIdx >= 0 ? history[afterIdx] : null;
+
+    if (before && before.masks.length === 0 && after && after.masks.length === 0) {
+      const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
+      const nextValid = this.findValidNeighbor(afterIdx + 1, 1, timestamp, 200);
+      if (prevValid && nextValid && nextValid.capturedAt - prevValid.capturedAt <= 260) {
+        before = prevValid;
+        after = nextValid;
+      }
+    } else if (before && after && before.masks.length === 0 && after.masks.length > 0) {
+      const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
+      if (prevValid && after.capturedAt - prevValid.capturedAt <= 260) before = prevValid;
+    } else if (before && after && after.masks.length === 0 && before.masks.length > 0) {
+      const nextValid = this.findValidNeighbor(afterIdx + 1, 1, timestamp, 200);
+      if (nextValid && nextValid.capturedAt - before.capturedAt <= 260) after = nextValid;
+    }
+
     if (!before || !after || after.capturedAt - before.capturedAt > 400) {
       if (before && timestamp - before.capturedAt > SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) before = null;
       if (after && after.capturedAt - timestamp > SyncedVideoBuffer.MAX_CARRY_FORWARD_MS) after = null;
@@ -200,6 +216,19 @@ export class SyncedVideoBuffer {
 
     const nearest = before ?? after;
     return { masks: nearest?.masks ?? [], debugFaces: nearest?.debugFaces ?? [] };
+  }
+
+  /**
+   * Walks backward or forward in analyzedHistory to bridge a single-frame AI miss within maxDeltaMs.
+   * Returns null when no non-empty neighboring sample exists close enough to timestamp.
+   */
+  findValidNeighbor(startIdx, step, timestamp, maxDeltaMs) {
+    for (let i = startIdx; i >= 0 && i < this.analyzedHistory.length; i += step) {
+      const candidate = this.analyzedHistory[i];
+      if (Math.abs(timestamp - candidate.capturedAt) > maxDeltaMs) break;
+      if (candidate.masks.length > 0) return candidate;
+    }
+    return null;
   }
 
   /**
@@ -235,6 +264,7 @@ export class SyncedVideoBuffer {
         rx: prev.rx + (next.rx - prev.rx) * t,
         ry: prev.ry + (next.ry - prev.ry) * t,
         rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
+        ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t,
         eyelidPolygon,
       }));
     }

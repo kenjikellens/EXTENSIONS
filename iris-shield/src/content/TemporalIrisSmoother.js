@@ -70,6 +70,7 @@ export class TemporalIrisSmoother {
         rx: prev.rx + (mask.rx - prev.rx) * alpha,
         ry: prev.ry + (mask.ry - prev.ry) * alpha,
         rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, mask.rotationRad, alpha),
+        ambientLight: prev.ambientLight + (mask.ambientLight - prev.ambientLight) * alpha,
         eyelidPolygon,
       });
     });

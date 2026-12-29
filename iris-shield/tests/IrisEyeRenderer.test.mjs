@@ -11,6 +11,7 @@ function createMockCanvasContext() {
   const fills = [];
   const rotations = [];
   let clips = 0;
+  let quadCurves = 0;
 
   return {
     gradients,
@@ -18,6 +19,8 @@ function createMockCanvasContext() {
     rotations,
     /** Returns the number of eyelid clips triggered. */
     getClipCount: () => clips,
+    /** Returns the number of curved eyelid Bezier segments drawn. */
+    getQuadCurveCount: () => quadCurves,
     globalAlpha: 1,
     fillStyle: null,
     save() {},
@@ -31,12 +34,28 @@ function createMockCanvasContext() {
     beginPath() {},
     moveTo() {},
     lineTo() {},
+    /** Counts quadratic Bezier curves used for smooth eyelid contours. */
+    quadraticCurveTo() {
+      quadCurves += 1;
+    },
     closePath() {},
     /** Records clip invocations. */
     clip() {
       clips += 1;
     },
     arc() {},
+    /** Records a linear upper-eyelid shadow gradient. */
+    createLinearGradient() {
+      const stops = [];
+      const gradient = {
+        /** Stores linear color stop definitions. */
+        addColorStop(offset, color) {
+          stops.push({ offset, color });
+        },
+      };
+      gradients.push(stops);
+      return gradient;
+    },
     /** Records a radial gradient and tracks added color stops. */
     createRadialGradient() {
       const stops = [];
@@ -69,11 +88,12 @@ test('IrisEyeRenderer draws soft black contact-lens gradient and corneal highlig
   IrisEyeRenderer.drawIrisMasks(ctx, [mask], { x: 0, y: 0, width: 400, height: 300 }, 1);
 
   assert.equal(ctx.getClipCount(), 1);
-  assert.equal(ctx.fills.length, 3);
-  assert.equal(ctx.gradients.length, 3);
+  assert.equal(ctx.getQuadCurveCount(), 4);
+  assert.equal(ctx.fills.length, 4);
+  assert.equal(ctx.gradients.length, 4);
   assert.ok(!ctx.gradients[0].some((s) => s.color === '#000000'));
   assert.ok(ctx.gradients[0].some((s) => s.color.endsWith(', 0)')));
-  assert.ok(ctx.gradients[1].some((s) => s.color.includes('255, 255, 255')));
+  assert.ok(ctx.gradients[2].some((s) => s.color.includes('255, 255, 255')));
 
   const tiltedCtx = createMockCanvasContext();
   const tiltedMask = new IrisMaskGeometry({

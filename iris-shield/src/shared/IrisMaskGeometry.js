@@ -8,15 +8,16 @@ export class IrisMaskGeometry {
   static DEFAULT_EYELID_MARGIN = 0.0;
 
   /**
-   * Creates an IrisMaskGeometry value object with normalized center, radii, head tilt rotation, and eyelid clip polygon.
+   * Creates an IrisMaskGeometry value object with normalized center, radii, rotation, lighting, and eyelid clip polygon.
    * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
    */
-  constructor({ cx, cy, rx, ry, rotationRad = 0, eyelidPolygon = [] }) {
+  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, eyelidPolygon = [] }) {
     this.cx = cx;
     this.cy = cy;
     this.rx = rx;
     this.ry = ry;
     this.rotationRad = Number.isFinite(rotationRad) ? rotationRad : 0;
+    this.ambientLight = Number.isFinite(ambientLight) ? Math.min(1, Math.max(0.15, ambientLight)) : 0.65;
     this.eyelidPolygon = eyelidPolygon;
   }
 
@@ -307,6 +308,7 @@ export class IrisMaskGeometry {
       rx: Math.max(1.5, this.rx * width),
       ry: Math.max(1.5, this.ry * height),
       rotationRad: this.rotationRad,
+      ambientLight: this.ambientLight,
       clipPolygon: this.eyelidPolygon.map(([nx, ny]) => [x + nx * width, y + ny * height]),
     };
   }
@@ -322,6 +324,7 @@ export class IrisMaskGeometry {
       rx: this.rx,
       ry: this.ry,
       rotationRad: this.rotationRad,
+      ambientLight: this.ambientLight,
       eyelidPolygon: this.eyelidPolygon,
     };
   }

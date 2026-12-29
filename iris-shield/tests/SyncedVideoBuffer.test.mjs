@@ -34,6 +34,15 @@ test('SyncedVideoBuffer interpolates iris masks cleanly across every intermediat
   const carried = buffer.getMasksForTimestamp(250);
   assert.equal(carried.masks.length, 1);
   assert.equal(carried.masks[0].cx, 0.30);
+
+  const bridgedBuf = new SyncedVideoBuffer(null);
+  bridgedBuf.attachAnalysisResult(100, [new IrisMaskGeometry({ cx: 0.2, cy: 0.4, rx: 0.02, ry: 0.02, ambientLight: 0.3 })]);
+  bridgedBuf.attachAnalysisResult(160, []);
+  bridgedBuf.attachAnalysisResult(220, [new IrisMaskGeometry({ cx: 0.4, cy: 0.4, rx: 0.02, ry: 0.02, ambientLight: 0.7 })]);
+  const gapSample = bridgedBuf.getMasksForTimestamp(160);
+  assert.equal(gapSample.masks.length, 1);
+  assert.ok(Math.abs(gapSample.masks[0].cx - 0.3) < 1e-6);
+  assert.ok(Math.abs(gapSample.masks[0].ambientLight - 0.5) < 1e-6);
 });
 
 test('the remaining eye stays in place when the first eye disappears', () => {

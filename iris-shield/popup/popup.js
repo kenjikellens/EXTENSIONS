@@ -27,7 +27,7 @@ var ExtensionSettings = class _ExtensionSettings {
       videoIntervalMs: 16,
       fastVideoTracking: true,
       motionCompensation: true,
-      videoBufferSync: false,
+      videoBufferSync: true,
       videoBufferDelayMs: 300,
       minElementSizePx: 48,
       backend: "auto",

@@ -325,14 +325,26 @@ export class VideoMediaTarget extends MediaTarget {
   }
 
   /**
+   * Stops capture and display loops cleanly if the extension context was invalidated after an update.
+   * Ensures reloaded scripts never leave frozen delayed canvases covering live video elements.
+   */
+  disposeIfContextInvalidated() {
+    if (typeof chrome !== 'undefined' && chrome.runtime && !chrome.runtime.id) {
+      this.dispose();
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Schedules the next frame capture callback on requestVideoFrameCallback (or rAF fallback).
    * Skips bitmap buffering when SmoothFrames or another video canvas extension owns the frame surface.
    */
   scheduleNextTick() {
-    if (!this.isLoopRunning || this.isDisposed) return;
+    if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
     const onTick = (metadata) => {
       this.frameHandle = 0;
-      if (!this.isLoopRunning || this.isDisposed) return;
+      if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
 
       this.updateSourceFrameCadence(metadata);
       this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
@@ -402,10 +414,10 @@ export class VideoMediaTarget extends MediaTarget {
    * Ensures delayed video frames and predicted iris circles animate smoothly between inferences.
    */
   scheduleDisplayTick() {
-    if (!this.isLoopRunning || this.isDisposed || this.displayRafId) return;
+    if (!this.isLoopRunning || this.isDisposed || this.displayRafId || this.disposeIfContextInvalidated()) return;
     this.displayRafId = requestAnimationFrame((now) => {
       this.displayRafId = 0;
-      if (!this.isLoopRunning || this.isDisposed) return;
+      if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
 
       this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
       const settings = this.callbacks.getSettings();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Iris Shield",
-  "version": "1.5.8",
+  "version": "1.5.9",
   "description": "Detecteert lokaal vrouwelijke gezichten in foto's en video's en maakt automatisch de irissen zwart.",
   "permissions": [
     "storage",

@@ -10,11 +10,11 @@ import { WhiskerRenderer } from '../shared/WhiskerRenderer.js';
  * Buffers non-blocking ImageBitmap frames and renders delayed video + interpolated masks behind player controls.
  */
 export class SyncedVideoBuffer {
-  static MAX_BUFFER_FRAMES = 44;
+  static MAX_BUFFER_FRAMES = 90;
   static MAX_HISTORY_SAMPLES = 120;
   static MAX_INTERPOLATION_LINK = 0.22;
   static MAX_CARRY_FORWARD_MS = 180;
-  static MAX_FRAME_AGE_MS = 200;
+  static MAX_FRAME_AGE_MS = 600;
 
   /**
    * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
@@ -38,7 +38,7 @@ export class SyncedVideoBuffer {
    */
   async pushCurrentFrame(capturedAt, renderDimension = 0) {
     if (!this.video?.videoWidth || !this.video?.videoHeight) return;
-    if (this.capture && capturedAt - this.capture.at < 500) return;
+    if (this.capture && capturedAt - this.capture.at < 120) return;
     const token = { at: capturedAt };
     this.capture = token;
     try {

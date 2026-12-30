@@ -2235,11 +2235,11 @@
 
   // src/content/SyncedVideoBuffer.js
   var SyncedVideoBuffer = class _SyncedVideoBuffer {
-    static MAX_BUFFER_FRAMES = 44;
+    static MAX_BUFFER_FRAMES = 90;
     static MAX_HISTORY_SAMPLES = 120;
     static MAX_INTERPOLATION_LINK = 0.22;
     static MAX_CARRY_FORWARD_MS = 180;
-    static MAX_FRAME_AGE_MS = 200;
+    static MAX_FRAME_AGE_MS = 600;
     /**
      * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
      * Uses SmoothFrames-style sibling placement so YouTube controls render above without a bottom seam.
@@ -2261,7 +2261,7 @@
      */
     async pushCurrentFrame(capturedAt, renderDimension = 0) {
       if (!this.video?.videoWidth || !this.video?.videoHeight) return;
-      if (this.capture && capturedAt - this.capture.at < 500) return;
+      if (this.capture && capturedAt - this.capture.at < 120) return;
       const token = { at: capturedAt };
       this.capture = token;
       try {
@@ -2693,13 +2693,17 @@
       return result;
     }
     /**
-     * Verifies that a candidate canvas is visually displayed and substantially overlaps videoElement.
-     * Guards cleanly against hidden or non-DOM mock elements during unit tests.
+     * Verifies that a candidate canvas is visually displayed, opaque enough to replace video, and overlaps videoElement.
+     * Ignores transparent HUD/subtitle canvases so Iris Shield's buffer delay stays active on normal players.
      */
     static isCanvasActive(canvas, videoRect) {
+      const isSmoothFrames = canvas.hasAttribute(_ExternalVideoOverlayDetector.SMOOTHFRAMES_ATTR);
       if (typeof getComputedStyle === "function") {
         const style = getComputedStyle(canvas);
         if (style.display === "none" || style.visibility === "hidden" || Number.parseFloat(style.opacity) <= 0.05) {
+          return false;
+        }
+        if (!isSmoothFrames && _ExternalVideoOverlayDetector.isTransparentBackground(style.backgroundColor)) {
           return false;
         }
       } else if (canvas.style?.display === "none") {
@@ -2713,6 +2717,16 @@
       const overlapArea = overlapW * overlapH;
       const videoArea = videoRect.width * videoRect.height;
       return videoArea > 0 && overlapArea / videoArea >= _ExternalVideoOverlayDetector.MIN_OVERLAP_RATIO;
+    }
+    /**
+     * Checks whether a computed CSS backgroundColor is effectively transparent.
+     * Ensures non-video HUD canvases do not falsely disable SyncedVideoBuffer.
+     */
+    static isTransparentBackground(bgColor) {
+      const val = String(bgColor ?? "").trim().toLowerCase();
+      if (!val || val === "transparent") return true;
+      const rgba = /^rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(val);
+      return rgba ? Number.parseFloat(rgba[1]) < 0.5 : false;
     }
   };
 
@@ -2995,14 +3009,25 @@
       }
     }
     /**
+     * Stops capture and display loops cleanly if the extension context was invalidated after an update.
+     * Ensures reloaded scripts never leave frozen delayed canvases covering live video elements.
+     */
+    disposeIfContextInvalidated() {
+      if (typeof chrome !== "undefined" && chrome.runtime && !chrome.runtime.id) {
+        this.dispose();
+        return true;
+      }
+      return false;
+    }
+    /**
      * Schedules the next frame capture callback on requestVideoFrameCallback (or rAF fallback).
      * Skips bitmap buffering when SmoothFrames or another video canvas extension owns the frame surface.
      */
     scheduleNextTick() {
-      if (!this.isLoopRunning || this.isDisposed) return;
+      if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
       const onTick = (metadata) => {
         this.frameHandle = 0;
-        if (!this.isLoopRunning || this.isDisposed) return;
+        if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
         this.updateSourceFrameCadence(metadata);
         this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
         const capturedAt = performance.now();
@@ -3056,10 +3081,10 @@
      * Ensures delayed video frames and predicted iris circles animate smoothly between inferences.
      */
     scheduleDisplayTick() {
-      if (!this.isLoopRunning || this.isDisposed || this.displayRafId) return;
+      if (!this.isLoopRunning || this.isDisposed || this.displayRafId || this.disposeIfContextInvalidated()) return;
       this.displayRafId = requestAnimationFrame((now) => {
         this.displayRafId = 0;
-        if (!this.isLoopRunning || this.isDisposed) return;
+        if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
         this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
         const settings = this.callbacks.getSettings();
         const canUseBuffer = settings.videoBufferSync && !this.activeExternalOverlay && !this.isProtected && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element;
@@ -3719,6 +3744,18 @@
       return next;
     }
     /**
+     * Removes orphaned Iris Shield video canvases and overlay hosts left behind by prior extension reloads.
+     * Keeps active overlays belonging to the current OverlayCanvasHost intact.
+     */
+    cleanupOrphanOverlays() {
+      if (typeof document === "undefined") return;
+      for (const el of document.querySelectorAll("canvas[data-iris-shield-video], iris-shield-overlay")) {
+        if (el !== this.overlayHost.hostElement) {
+          el.remove();
+        }
+      }
+    }
+    /**
      * Enables or disables the overlay host and media observer immediately based on current site settings.
      * Increments activationEpoch so stale in-flight offscreen responses are ignored safely.
      */
@@ -3728,6 +3765,7 @@
       this.isActive = shouldBeActive;
       this.activationEpoch += 1;
       if (shouldBeActive) {
+        this.cleanupOrphanOverlays();
         this.overlayHost.mount(
           () => this.mediaObserver.getTargets(),
           () => this.settings
@@ -3772,10 +3810,15 @@
      * Ensures offscreen readiness, retries once if the offscreen document restarted, and records diagnostics.
      */
     async analyzeFrame(dataUrl, { mediaId = "", maxInferenceDimension } = {}) {
+      if (typeof chrome !== "undefined" && chrome.runtime && !chrome.runtime.id) {
+        this.mediaObserver.stop();
+        this.overlayHost.unmount();
+        return { masks: [], whiskers: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
+      }
       const epoch = this.activationEpoch;
       await this.ensureOffscreenReady();
       if (!this.isActive || epoch !== this.activationEpoch) {
-        return { masks: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
+        return { masks: [], whiskers: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
       }
       const payload = MessageProtocol.createMessage(
         MessageProtocol.TARGETS.OFFSCREEN,

@@ -53633,9 +53633,9 @@ var WhiskerGeometry = class _WhiskerGeometry {
 // src/offscreen/WhiskerSkinVisibility.js
 var WhiskerSkinVisibility = class _WhiskerSkinVisibility {
   static SAMPLES_PER_STROKE = 9;
-  static MAX_SKIN_LUMA_DROP = 44;
-  static MAX_SKIN_LUMA_RISE = 65;
-  static MAX_SKIN_CHROMA_DIFF = 26;
+  static MAX_SKIN_LUMA_DROP = 70;
+  static MAX_SKIN_LUMA_RISE = 78;
+  static MAX_SKIN_CHROMA_DIFF = 38;
   /**
    * Initializes reusable offscreen canvas state for batched facial skin and stroke sampling.
    * Avoids allocating temporary DOM canvases on every frame.
@@ -53835,7 +53835,7 @@ var WhiskerSkinVisibility = class _WhiskerSkinVisibility {
     const [y10, cb, cr3] = _WhiskerSkinVisibility.rgbToYCbCr(data[p8], data[p8 + 1], data[p8 + 2]);
     const lumaDrop = skinYCbCr[0] - y10;
     const chromaDist = Math.hypot(cb - skinYCbCr[1], cr3 - skinYCbCr[2]);
-    return lumaDrop >= 62 || chromaDist >= 34;
+    return lumaDrop >= 76 || chromaDist >= 42;
   }
   /**
    * Converts RGB bytes into perceptual ITU-R BT.601 [Y, Cb, Cr] channels for illumination-tolerant skin matching.

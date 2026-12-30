@@ -22,7 +22,7 @@ test('expired frames uncover live playback and gaps do not inherit distant masks
   buffer.canvas = { style: {} };
   buffer.isVisibleOnScreen = true;
   assert.equal(buffer.pickFrameForTime(99), null);
-  assert.equal(buffer.renderDelayedFrame(650, 300), false);
+  assert.equal(buffer.renderDelayedFrame(1050, 300), false);
   assert.equal(buffer.canvas.style.display, 'none');
   buffer.attachAnalysisResult(100, [{}]);
   buffer.attachAnalysisResult(900, [{}]);

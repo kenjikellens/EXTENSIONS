@@ -30,6 +30,10 @@ test('ExternalVideoOverlayDetector finds active SmoothFrames canvas and ignores 
 
   activeSf.style.display = 'none';
   assert.equal(ExternalVideoOverlayDetector.detect(video), null);
+
+  assert.equal(ExternalVideoOverlayDetector.isTransparentBackground('rgba(0, 0, 0, 0)'), true);
+  assert.equal(ExternalVideoOverlayDetector.isTransparentBackground('transparent'), true);
+  assert.equal(ExternalVideoOverlayDetector.isTransparentBackground('rgb(0, 0, 0)'), false);
 });
 
 test('ExternalVideoOverlayDetector estimates SmoothFrames lookahead delay across framerates', () => {

@@ -5,9 +5,9 @@ import { WhiskerGeometry } from '../shared/WhiskerGeometry.js';
  */
 export class WhiskerSkinVisibility {
   static SAMPLES_PER_STROKE = 9;
-  static MAX_SKIN_LUMA_DROP = 44;
-  static MAX_SKIN_LUMA_RISE = 65;
-  static MAX_SKIN_CHROMA_DIFF = 26;
+  static MAX_SKIN_LUMA_DROP = 70;
+  static MAX_SKIN_LUMA_RISE = 78;
+  static MAX_SKIN_CHROMA_DIFF = 38;
 
   /**
    * Initializes reusable offscreen canvas state for batched facial skin and stroke sampling.
@@ -233,7 +233,7 @@ export class WhiskerSkinVisibility {
     const [y, cb, cr] = WhiskerSkinVisibility.rgbToYCbCr(data[p], data[p + 1], data[p + 2]);
     const lumaDrop = skinYCbCr[0] - y;
     const chromaDist = Math.hypot(cb - skinYCbCr[1], cr - skinYCbCr[2]);
-    return lumaDrop >= 62 || chromaDist >= 34;
+    return lumaDrop >= 76 || chromaDist >= 42;
   }
 
   /**

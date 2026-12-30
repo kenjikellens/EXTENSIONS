@@ -75,13 +75,17 @@ export class ExternalVideoOverlayDetector {
   }
 
   /**
-   * Verifies that a candidate canvas is visually displayed and substantially overlaps videoElement.
-   * Guards cleanly against hidden or non-DOM mock elements during unit tests.
+   * Verifies that a candidate canvas is visually displayed, opaque enough to replace video, and overlaps videoElement.
+   * Ignores transparent HUD/subtitle canvases so Iris Shield's buffer delay stays active on normal players.
    */
   static isCanvasActive(canvas, videoRect) {
+    const isSmoothFrames = canvas.hasAttribute(ExternalVideoOverlayDetector.SMOOTHFRAMES_ATTR);
     if (typeof getComputedStyle === 'function') {
       const style = getComputedStyle(canvas);
       if (style.display === 'none' || style.visibility === 'hidden' || Number.parseFloat(style.opacity) <= 0.05) {
+        return false;
+      }
+      if (!isSmoothFrames && ExternalVideoOverlayDetector.isTransparentBackground(style.backgroundColor)) {
         return false;
       }
     } else if (canvas.style?.display === 'none') {
@@ -97,5 +101,16 @@ export class ExternalVideoOverlayDetector {
     const overlapArea = overlapW * overlapH;
     const videoArea = videoRect.width * videoRect.height;
     return videoArea > 0 && overlapArea / videoArea >= ExternalVideoOverlayDetector.MIN_OVERLAP_RATIO;
+  }
+
+  /**
+   * Checks whether a computed CSS backgroundColor is effectively transparent.
+   * Ensures non-video HUD canvases do not falsely disable SyncedVideoBuffer.
+   */
+  static isTransparentBackground(bgColor) {
+    const val = String(bgColor ?? '').trim().toLowerCase();
+    if (!val || val === 'transparent') return true;
+    const rgba = /^rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(val);
+    return rgba ? Number.parseFloat(rgba[1]) < 0.5 : false;
   }
 }

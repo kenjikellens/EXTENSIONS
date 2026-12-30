@@ -68,6 +68,19 @@ export class ContentController {
   }
 
   /**
+   * Removes orphaned Iris Shield video canvases and overlay hosts left behind by prior extension reloads.
+   * Keeps active overlays belonging to the current OverlayCanvasHost intact.
+   */
+  cleanupOrphanOverlays() {
+    if (typeof document === 'undefined') return;
+    for (const el of document.querySelectorAll('canvas[data-iris-shield-video], iris-shield-overlay')) {
+      if (el !== this.overlayHost.hostElement) {
+        el.remove();
+      }
+    }
+  }
+
+  /**
    * Enables or disables the overlay host and media observer immediately based on current site settings.
    * Increments activationEpoch so stale in-flight offscreen responses are ignored safely.
    */
@@ -78,6 +91,7 @@ export class ContentController {
     this.isActive = shouldBeActive;
     this.activationEpoch += 1;
     if (shouldBeActive) {
+      this.cleanupOrphanOverlays();
       this.overlayHost.mount(
         () => this.mediaObserver.getTargets(),
         () => this.settings,
@@ -125,10 +139,15 @@ export class ContentController {
    * Ensures offscreen readiness, retries once if the offscreen document restarted, and records diagnostics.
    */
   async analyzeFrame(dataUrl, { mediaId = '', maxInferenceDimension } = {}) {
+    if (typeof chrome !== 'undefined' && chrome.runtime && !chrome.runtime.id) {
+      this.mediaObserver.stop();
+      this.overlayHost.unmount();
+      return { masks: [], whiskers: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
+    }
     const epoch = this.activationEpoch;
     await this.ensureOffscreenReady();
     if (!this.isActive || epoch !== this.activationEpoch) {
-      return { masks: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
+      return { masks: [], whiskers: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
     }
     const payload = MessageProtocol.createMessage(
       MessageProtocol.TARGETS.OFFSCREEN,

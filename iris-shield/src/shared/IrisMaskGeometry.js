@@ -2,6 +2,18 @@
  * Represents a normalized iris circle and optional eyelid clipping polygon in 0..1 image space.
  */
 export class IrisMaskGeometry {
+  static DEFAULT_GLINT = Object.freeze({ x: -0.29, y: -0.32, strength: 0.20 });
+
+  static blendGlint(a, b, t) {
+    const from = a ?? IrisMaskGeometry.DEFAULT_GLINT;
+    const to = b ?? IrisMaskGeometry.DEFAULT_GLINT;
+    return {
+      x: from.x + (to.x - from.x) * t,
+      y: from.y + (to.y - from.y) * t,
+      strength: from.strength + (to.strength - from.strength) * t,
+    };
+  }
+
   static MIN_RADIUS_RATIO = 0.002;
   static DEFAULT_IRIS_SCALE = 1.08;
   static MIN_EYE_OPENNESS = 0.11;
@@ -11,7 +23,7 @@ export class IrisMaskGeometry {
    * Creates an IrisMaskGeometry value object with normalized geometry, lighting, sclera tone, and eyelid polygon.
    * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
    */
-  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], eyelidPolygon = [] }) {
+  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], glint, eyelidPolygon = [] }) {
     this.cx = cx;
     this.cy = cy;
     this.rx = rx;
@@ -21,6 +33,9 @@ export class IrisMaskGeometry {
     this.scleraRgb = Array.isArray(scleraRgb) && scleraRgb.length === 3
       ? scleraRgb.map((v) => Math.min(255, Math.max(0, Math.round(Number(v) || 0))))
       : [228, 224, 220];
+    this.glint = Number.isFinite(glint?.x) && Number.isFinite(glint?.y)
+      && Math.hypot(glint.x, glint.y) <= 0.8 && glint.strength >= 0 && glint.strength <= 1
+      ? glint : IrisMaskGeometry.DEFAULT_GLINT;
     this.eyelidPolygon = eyelidPolygon;
   }
 
@@ -319,6 +334,7 @@ export class IrisMaskGeometry {
       rotationRad: this.rotationRad,
       ambientLight: this.ambientLight,
       scleraRgb: this.scleraRgb,
+      glint: this.glint,
       clipPolygon: this.eyelidPolygon.map(([nx, ny]) => [x + nx * width, y + ny * height]),
     };
   }
@@ -336,6 +352,7 @@ export class IrisMaskGeometry {
       rotationRad: this.rotationRad,
       ambientLight: this.ambientLight,
       scleraRgb: this.scleraRgb,
+      glint: this.glint,
       eyelidPolygon: this.eyelidPolygon,
     };
   }

@@ -90,6 +90,8 @@ export class WhiskerSkinVisibility {
       const updatedCheeks = [];
       for (const cheek of geometry.cheeks) {
         const updatedStrokes = [];
+        let lightSum = 0;
+        let samples = 0;
         for (const stroke of cheek.strokes) {
           const offset = cursor;
           cursor += WhiskerSkinVisibility.SAMPLES_PER_STROKE;
@@ -99,13 +101,18 @@ export class WhiskerSkinVisibility {
             WhiskerSkinVisibility.SAMPLES_PER_STROKE,
             refSkin,
           );
-          if (visibleReach >= 0.30) {
-            updatedStrokes.push({ ...stroke, visibleReach });
+          // Preserve row indices through occlusions so the middle strand never morphs into the top one.
+          updatedStrokes.push({ ...stroke, visibleReach: visibleReach >= 0.30 ? visibleReach : 0 });
+          if (visibleReach < 0.30) continue;
+          for (let i = 0; i <= visibleReach * (WhiskerSkinVisibility.SAMPLES_PER_STROKE - 1); i++) {
+            const p = (offset + i) * 4;
+            if (data[p + 3] < 200) continue;
+            lightSum += 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+            samples++;
           }
         }
-        if (updatedStrokes.length > 0) {
-          updatedCheeks.push({ ...cheek, strokes: updatedStrokes });
-        }
+        const light = samples ? lightSum / (255 * samples) : geometry.ambientLight;
+        updatedCheeks.push({ ...cheek, light, strokes: updatedStrokes });
       }
 
       if (!updatedCheeks.length) return null;

@@ -301,6 +301,7 @@ export class SyncedVideoBuffer {
         rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
         ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t,
         scleraRgb,
+        glint: IrisMaskGeometry.blendGlint(prev.glint, next.glint, t),
         eyelidPolygon,
       }));
     }

@@ -93,6 +93,7 @@ export class IrisMotionPredictor {
         rotationRad: mask.rotationRad,
         ambientLight: mask.ambientLight,
         scleraRgb: mask.scleraRgb,
+        glint: mask.glint,
         eyelidPolygon: mask.eyelidPolygon.map(([px, py]) => [px + dx, py + dy]),
       });
     });

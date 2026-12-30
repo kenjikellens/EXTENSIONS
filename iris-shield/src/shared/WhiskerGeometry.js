@@ -5,9 +5,9 @@ export class WhiskerGeometry {
   static MIN_CHEEK_SPAN_PX = 6;
   static DEFAULT_THICKNESS_RATIO = 0.0135;
   static DEFAULT_WHISKER_SCALE = 0.90;
-  static OUTER_REACH_BASE = 0.54;
+  static OUTER_REACH_BASE = 0.64;
   static INNER_OFFSET_RATIO = 0.04;
-  static FAN_STEP_RAD = (15 * Math.PI) / 180;
+  static FAN_STEP_RAD = (13 * Math.PI) / 180;
 
   /**
    * Creates a WhiskerGeometry instance holding cheek groups of normalized quadratic strokes and ambient light.
@@ -100,9 +100,9 @@ export class WhiskerGeometry {
     const centerTiltRad = -sideSign * ((4 * Math.PI) / 180);
     const step = WhiskerGeometry.FAN_STEP_RAD;
     const rows = [
-      { startUpOffset: 0.055, angle: centerTiltRad - sideSign * step, lengthMult: 0.94, arch: 0.085 },
-      { startUpOffset: 0, angle: centerTiltRad, lengthMult: 1.00, arch: 0.060 },
-      { startUpOffset: -0.055, angle: centerTiltRad + sideSign * step, lengthMult: 0.88, arch: 0.035 },
+      { startUpOffset: 0.077, outward: 0.032, angle: centerTiltRad - sideSign * step, lengthMult: 0.90, arch: 0.115 },
+      { startUpOffset: 0, outward: 0, angle: centerTiltRad, lengthMult: 1.00, arch: 0.085 },
+      { startUpOffset: -0.080, outward: 0.027, angle: centerTiltRad + sideSign * step, lengthMult: 0.81, arch: 0.045 },
     ];
 
     return rows.map((row) => {
@@ -110,8 +110,8 @@ export class WhiskerGeometry {
       const sinA = Math.sin(row.angle);
       const rotX = baseDx * cosA - baseDy * sinA;
       const rotY = baseDx * sinA + baseDy * cosA;
-      const sx = origin[0] + upDir[0] * (baseLen * row.startUpOffset);
-      const sy = origin[1] + upDir[1] * (baseLen * row.startUpOffset);
+      const sx = origin[0] + baseDx * row.outward + upDir[0] * (baseLen * row.startUpOffset);
+      const sy = origin[1] + baseDy * row.outward + upDir[1] * (baseLen * row.startUpOffset);
       const ex = sx + rotX * row.lengthMult;
       const ey = sy + rotY * row.lengthMult;
       return [[sx, sy], [ex, ey], row.arch];
@@ -165,7 +165,7 @@ export class WhiskerGeometry {
         control: [cx / frameWidth, cy / frameHeight],
         end: [ex / frameWidth, ey / frameHeight],
         visibleReach: 1,
-        widthNorm: Math.min(0.0055, Math.max(0.0009, (spanPx * WhiskerGeometry.DEFAULT_THICKNESS_RATIO) / Math.max(frameWidth, frameHeight))),
+        widthNorm: Math.min(0.0055, Math.max(0.00048, (spanPx * WhiskerGeometry.DEFAULT_THICKNESS_RATIO) / Math.max(frameWidth, frameHeight))),
       });
     }
 
@@ -270,12 +270,13 @@ export class WhiskerGeometry {
     const scaleBase = Math.max(contentRect.width, contentRect.height);
     return this.cheeks.map((cheek) => ({
       side: cheek.side,
+      light: cheek.light ?? this.ambientLight,
       strokes: cheek.strokes.map((stroke) => ({
         start: [contentRect.x + stroke.start[0] * contentRect.width, contentRect.y + stroke.start[1] * contentRect.height],
         control: [contentRect.x + stroke.control[0] * contentRect.width, contentRect.y + stroke.control[1] * contentRect.height],
         end: [contentRect.x + stroke.end[0] * contentRect.width, contentRect.y + stroke.end[1] * contentRect.height],
         visibleReach: Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1,
-        widthPx: Math.max(0.85, stroke.widthNorm * scaleBase),
+        widthPx: Math.max(1.05, stroke.widthNorm * scaleBase),
       })),
     }));
   }
@@ -338,6 +339,7 @@ export class WhiskerGeometry {
       }
       mergedCheeks.push({
         side: pCheek.side,
+        light: (pCheek.light ?? prev.ambientLight) * (1 - t) + (nCheek.light ?? next.ambientLight) * t,
         centerX: pCheek.centerX + (nCheek.centerX - pCheek.centerX) * t,
         centerY: pCheek.centerY + (nCheek.centerY - pCheek.centerY) * t,
         spanNorm: pCheek.spanNorm + (nCheek.spanNorm - pCheek.spanNorm) * t,

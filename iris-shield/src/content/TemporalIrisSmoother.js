@@ -78,6 +78,7 @@ export class TemporalIrisSmoother {
         rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, mask.rotationRad, alpha),
         ambientLight: prev.ambientLight + (mask.ambientLight - prev.ambientLight) * alpha,
         scleraRgb,
+        glint: IrisMaskGeometry.blendGlint(prev.glint, mask.glint, 0.32),
         eyelidPolygon,
       });
     });

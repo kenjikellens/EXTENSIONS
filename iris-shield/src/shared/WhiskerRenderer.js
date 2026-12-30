@@ -17,8 +17,8 @@ export class WhiskerRenderer {
 
     for (const geometry of whiskerGeometries) {
       const cheeks = geometry.toRenderStrokesPixels(contentRect);
-      const litRgb = WhiskerRenderer.computeLitRgb(rgb, geometry.ambientLight);
       for (const cheek of cheeks) {
+        const litRgb = WhiskerRenderer.computeLitRgb(rgb, cheek.light);
         for (const stroke of cheek.strokes) {
           WhiskerRenderer.drawTaperedWhiskerStroke(ctx, stroke, litRgb);
         }
@@ -30,7 +30,7 @@ export class WhiskerRenderer {
 
   /**
    * Draws one sleek dual-pass eyeliner brushstroke clipped smoothly at hair boundaries via De Casteljau split.
-   * Pairs a soft skin-blended halo with a fine tapered pigment core so lines sit naturally in the skin.
+   * Pairs a soft contact shadow with a fine tapered pigment core so lines sit naturally in the skin.
    */
   static drawTaperedWhiskerStroke(ctx, stroke, litRgb) {
     const reach = Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1;
@@ -47,53 +47,46 @@ export class WhiskerRenderer {
     const ny = dx / len;
     const [r, g, b] = litRgb;
 
-    // Soft outer skin-blend halo followed by a finer pigment core stroke
+    // A faint contact shadow separates the strand from the cheek without a per-stroke blur.
+    const width = Math.min(stroke.widthPx, len * 0.12);
+    const lift = Math.min(1.8, width * 0.55);
     WhiskerRenderer.fillTaperedRibbon(ctx, {
-      sx, sy, cx, cy, ex, ey, nx, ny,
-      halfRoot: stroke.widthPx * 0.30,
-      halfBody: stroke.widthPx * 0.85,
-      halfTip: Math.max(0.18, stroke.widthPx * 0.10),
+      sx, sy, cx, cy: cy + lift, ex, ey: ey + lift, nx, ny,
+      halfRoot: width * 0.52,
+      halfBody: width * 0.68,
+      halfTip: 0,
       stops: [
-        [0, `rgba(${r}, ${g}, ${b}, 0.06)`],
-        [0.18, `rgba(${r}, ${g}, ${b}, 0.24)`],
-        [0.65, `rgba(${r}, ${g}, ${b}, 0.18)`],
-        [1, `rgba(${r}, ${g}, ${b}, 0)`],
+        [0, 'rgba(32, 18, 12, 0.06)'],
+        [0.12, 'rgba(32, 18, 12, 0.26)'],
+        [0.65, 'rgba(32, 18, 12, 0.12)'],
+        [1, 'rgba(32, 18, 12, 0)'],
       ],
-      blurPx: stroke.widthPx * 0.9,
-      r, g, b,
     });
 
     WhiskerRenderer.fillTaperedRibbon(ctx, {
       sx, sy, cx, cy, ex, ey, nx, ny,
-      halfRoot: stroke.widthPx * 0.14,
-      halfBody: stroke.widthPx * 0.44,
-      halfTip: Math.max(0.10, stroke.widthPx * 0.05),
+      halfRoot: width * 0.38,
+      halfBody: width * 0.55,
+      halfTip: 0,
       stops: [
-        [0, `rgba(${r}, ${g}, ${b}, 0.18)`],
-        [0.14, `rgba(${r}, ${g}, ${b}, 0.90)`],
-        [0.62, `rgba(${r}, ${g}, ${b}, 0.78)`],
+        [0, `rgba(${r}, ${g}, ${b}, 0.40)`],
+        [0.09, `rgba(${r}, ${g}, ${b}, 0.96)`],
+        [0.68, `rgba(${r}, ${g}, ${b}, 0.78)`],
         [1, `rgba(${r}, ${g}, ${b}, 0)`],
       ],
-      blurPx: 0,
-      r, g, b,
     });
   }
 
   /**
    * Fills a single tapered Bezier ribbon along (sx, sy)->(cx, cy)->(ex, ey) with linear gradient transparency.
-   * Shared helper avoiding duplicated path and gradient setup between skin halo and core pigment passes.
+   * Shared helper avoiding duplicated path and gradient setup between contact shadow and core pigment passes.
    */
-  static fillTaperedRibbon(ctx, { sx, sy, cx, cy, ex, ey, nx, ny, halfRoot, halfBody, halfTip, stops, blurPx, r, g, b }) {
+  static fillTaperedRibbon(ctx, { sx, sy, cx, cy, ex, ey, nx, ny, halfRoot, halfBody, halfTip, stops }) {
     const grad = ctx.createLinearGradient(sx, sy, ex, ey);
     for (const [offset, color] of stops) {
       grad.addColorStop(offset, color);
     }
 
-    ctx.save();
-    if (blurPx > 0 && 'shadowBlur' in ctx) {
-      ctx.shadowColor = `rgba(${r}, ${g}, ${b}, 0.22)`;
-      ctx.shadowBlur = Math.max(0.8, blurPx);
-    }
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.moveTo(sx + nx * halfRoot, sy + ny * halfRoot);
@@ -112,7 +105,6 @@ export class WhiskerRenderer {
     );
     ctx.closePath();
     ctx.fill();
-    ctx.restore();
   }
 
   /**
@@ -137,7 +129,7 @@ export class WhiskerRenderer {
    * Keeps painted tones balanced between bright studio scenes and dimly lit rooms.
    */
   static computeLitRgb([r, g, b], ambientLight = 0.65) {
-    const scale = 0.82 + Math.min(1, Math.max(0.15, Number(ambientLight) || 0.65)) * 0.22;
+    const scale = 0.55 + Math.min(1, Math.max(0.15, ambientLight)) * 0.62;
     const clampByte = (val) => Math.min(255, Math.max(0, Math.round(val)));
     return [clampByte(r * scale), clampByte(g * scale), clampByte(b * scale)];
   }

@@ -162,6 +162,7 @@ export class OffscreenAnalyzer {
       const appearance = this.lightingSampler.sampleEyeAppearance(canvas, geometry, width, height);
       geometry.ambientLight = appearance.ambientLight;
       geometry.scleraRgb = appearance.scleraRgb;
+      geometry.glint = appearance.glint ?? geometry.glint;
       return geometry.toPlainObject();
     });
     const avgLight = masks.length

@@ -117,6 +117,12 @@ export class ExtensionBuilder {
       }),
       esbuild.build({
         ...common,
+        format: 'iife',
+        entryPoints: [path.join(this.projectRoot, 'src/offscreen/hand-worker.js')],
+        outfile: path.join(this.distDir, 'offscreen/hand-worker.js'),
+      }),
+      esbuild.build({
+        ...common,
         format: 'esm',
         entryPoints: [path.join(this.projectRoot, 'src/options/index.js')],
         outfile: path.join(this.distDir, 'options/options.js'),
@@ -145,6 +151,7 @@ export class ExtensionBuilder {
       fs.copyFile(path.join(this.projectRoot, 'src/popup/popup.css'), path.join(this.distDir, 'popup/popup.css')),
       fs.copyFile(path.join(this.projectRoot, 'src/options/options.html'), path.join(this.distDir, 'options/options.html')),
       fs.copyFile(path.join(this.projectRoot, 'src/options/options.css'), path.join(this.distDir, 'options/options.css')),
+      fs.copyFile(path.join(this.projectRoot, 'src/options/portraits.webp'), path.join(this.distDir, 'options/portraits.webp')),
       fs.copyFile(path.join(this.projectRoot, 'src/offscreen/offscreen.html'), path.join(this.distDir, 'offscreen/offscreen.html')),
     ]);
   }

@@ -1,323 +1,177 @@
 import { ExtensionSettings } from '../shared/ExtensionSettings.js';
 import { MessageProtocol } from '../shared/MessageProtocol.js';
+import { PortraitPreview } from './PortraitPreview.js';
 
-/**
- * Manages the Advanced Options page, binding sliders, selects, switches, and engine diagnostics.
- */
+const byId = (id) => document.getElementById(id);
+const settingKeys = {
+  'female-confidence': 'minFemaleConfidence',
+  'detector-confidence': 'faceDetectorConfidence',
+  'inference-dimension': 'maxInferenceDimension',
+  'clip-eyelids': 'clipToEyelids',
+  'video-interval': 'videoIntervalMs',
+  'video-buffer-delay': 'videoBufferDelayMs',
+  'min-element-size': 'minElementSizePx',
+  'backend-select': 'backend',
+  'debug-show-facemesh': 'debugShowFaceMesh',
+};
+const percentages = new Set([
+  'minFemaleConfidence', 'faceDetectorConfidence', 'irisRoundness', 'irisEdgeFade',
+  'eyelidMargin', 'maskOpacity', 'whiskerOpacity',
+]);
+const position = ['whiskerOffsetX', 'whiskerOffsetY', 'whiskerAngle'];
+
+function formatValue(key, value) {
+  if (key.endsWith('Scale')) return value.toFixed(2).replace('.', ',') + '×';
+  if (key.endsWith('Color')) return value.toUpperCase();
+  if (key.endsWith('Ms')) return value + ' ms';
+  if (key.endsWith('Px')) return value + ' px';
+  const sign = (position.includes(key) || key === 'eyelidMargin') && value > 0 ? '+' : '';
+  return sign + value + (key === 'whiskerAngle' ? '°' : '%');
+}
+
 export class OptionsController {
-  /**
-   * Captures all DOM control references on options.html.
-   * Defers loading persisted values until init() runs after DOMContentLoaded.
-   */
   constructor() {
-    this.settings = new ExtensionSettings();
-    this.elements = {
-      maskMode: document.getElementById('mask-mode'),
-      femaleConfidence: document.getElementById('female-confidence'),
-      femaleConfidenceOut: document.getElementById('female-confidence-out'),
-      detectorConfidence: document.getElementById('detector-confidence'),
-      detectorConfidenceOut: document.getElementById('detector-confidence-out'),
-      inferenceDimension: document.getElementById('inference-dimension'),
-      irisStyle: document.getElementById('iris-style'),
-      irisHeartColorField: document.getElementById('iris-heart-color-field'),
-      irisHeartColor: document.getElementById('iris-heart-color'),
-      irisHeartColorOut: document.getElementById('iris-heart-color-out'),
-      irisScale: document.getElementById('iris-scale'),
-      irisScaleOut: document.getElementById('iris-scale-out'),
-      irisRoundness: document.getElementById('iris-roundness'),
-      irisRoundnessOut: document.getElementById('iris-roundness-out'),
-      irisEdgeFade: document.getElementById('iris-edge-fade'),
-      irisEdgeFadeOut: document.getElementById('iris-edge-fade-out'),
-      eyelidMargin: document.getElementById('eyelid-margin'),
-      eyelidMarginOut: document.getElementById('eyelid-margin-out'),
-      maskOpacity: document.getElementById('mask-opacity'),
-      maskOpacityOut: document.getElementById('mask-opacity-out'),
-      clipEyelids: document.getElementById('clip-eyelids'),
-      whiskerEnabled: document.getElementById('whisker-enabled'),
-      whiskerColor: document.getElementById('whisker-color'),
-      whiskerColorOut: document.getElementById('whisker-color-out'),
-      whiskerOpacity: document.getElementById('whisker-opacity'),
-      whiskerOpacityOut: document.getElementById('whisker-opacity-out'),
-      whiskerScale: document.getElementById('whisker-scale'),
-      whiskerScaleOut: document.getElementById('whisker-scale-out'),
-      videoInterval: document.getElementById('video-interval'),
-      videoIntervalOut: document.getElementById('video-interval-out'),
-      videoInferenceDimension: document.getElementById('video-inference-dimension'),
-      videoRenderDimension: document.getElementById('video-render-dimension'),
-      videoBufferSync: document.getElementById('video-buffer-sync'),
-      videoBufferDelay: document.getElementById('video-buffer-delay'),
-      videoBufferDelayOut: document.getElementById('video-buffer-delay-out'),
-      fastVideoTracking: document.getElementById('fast-video-tracking'),
-      motionCompensation: document.getElementById('motion-compensation'),
-      minElementSize: document.getElementById('min-element-size'),
-      minElementSizeOut: document.getElementById('min-element-size-out'),
-      backendSelect: document.getElementById('backend-select'),
-      debugOverlay: document.getElementById('debug-overlay'),
-      debugShowBoxes: document.getElementById('debug-show-boxes'),
-      debugShowFaceMesh: document.getElementById('debug-show-facemesh'),
-      debugShowEyes: document.getElementById('debug-show-eyes'),
-      debugShowIrises: document.getElementById('debug-show-irises'),
-      debugHideMasks: document.getElementById('debug-hide-masks'),
-      pausedSites: document.getElementById('paused-sites'),
-      engineStatusText: document.getElementById('engine-status-text'),
-      resetDefaults: document.getElementById('reset-defaults'),
-    };
+    this.fields = Array.from(document.querySelectorAll('input, select'), (input) => {
+      const key = settingKeys[input.id] ?? input.id.replace(/-(\w)/g, (_, c) => c.toUpperCase());
+      if (input.type === 'checkbox') input.setAttribute('role', 'switch');
+      return { input, key, output: byId(input.id + '-out') };
+    });
+    this.preview = new PortraitPreview((offsets, commit) => this.update(offsets, commit));
+    this.pending = null;
+    this.saving = false;
   }
 
-  /**
-   * Applies switch fallbacks, loads persisted settings, attaches input listeners, and polls engine status.
-   * Synchronizes external storage changes from the popup immediately into the options UI.
-   */
   async init() {
-    this.applySwitchFallbackIfNeeded();
     this.settings = await ExtensionSettings.loadFromStorage();
-    this.render();
     this.bindEvents();
-    await this.refreshEngineStatus();
-
-    chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName !== 'local' || !changes[ExtensionSettings.STORAGE_KEY]) return;
-      this.settings = new ExtensionSettings(changes[ExtensionSettings.STORAGE_KEY].newValue ?? {});
-      this.render();
-    });
-  }
-
-  /**
-   * Applies role="switch" and fallback styling when native HTMLInputElement switch is unsupported.
-   * Preserves native switch semantics on browsers that already implement the attribute.
-   */
-  applySwitchFallbackIfNeeded() {
-    if ('switch' in HTMLInputElement.prototype) return;
-    const switches = [
-      this.elements.clipEyelids,
-      this.elements.whiskerEnabled,
-      this.elements.videoBufferSync,
-      this.elements.fastVideoTracking,
-      this.elements.motionCompensation,
-      this.elements.debugOverlay,
-      this.elements.debugShowBoxes,
-      this.elements.debugShowFaceMesh,
-      this.elements.debugShowEyes,
-      this.elements.debugShowIrises,
-      this.elements.debugHideMasks,
-    ];
-    for (const input of switches) {
-      input.setAttribute('role', 'switch');
-      input.classList.add('switch-fallback');
-    }
-  }
-
-  /**
-   * Binds live input and change listeners so every tweak persists immediately to chrome.storage.local.
-   * Also connects the reset-defaults action button.
-   */
-  bindEvents() {
-    const saveFromInputs = async () => {
-      this.readInputsIntoSettings();
-      this.renderOutputs();
-      await this.settings.saveToStorage();
-    };
-
-    const liveControls = [
-      this.elements.maskMode,
-      this.elements.femaleConfidence,
-      this.elements.detectorConfidence,
-      this.elements.inferenceDimension,
-      this.elements.irisStyle,
-      this.elements.irisHeartColor,
-      this.elements.irisScale,
-      this.elements.irisRoundness,
-      this.elements.irisEdgeFade,
-      this.elements.eyelidMargin,
-      this.elements.maskOpacity,
-      this.elements.clipEyelids,
-      this.elements.whiskerEnabled,
-      this.elements.whiskerColor,
-      this.elements.whiskerOpacity,
-      this.elements.whiskerScale,
-      this.elements.videoInterval,
-      this.elements.videoInferenceDimension,
-      this.elements.videoRenderDimension,
-      this.elements.videoBufferSync,
-      this.elements.videoBufferDelay,
-      this.elements.fastVideoTracking,
-      this.elements.motionCompensation,
-      this.elements.minElementSize,
-      this.elements.backendSelect,
-      this.elements.debugOverlay,
-      this.elements.debugShowBoxes,
-      this.elements.debugShowFaceMesh,
-      this.elements.debugShowEyes,
-      this.elements.debugShowIrises,
-      this.elements.debugHideMasks,
-    ];
-
-    for (const control of liveControls) {
-      control.addEventListener('input', () => {
-        saveFromInputs();
-      });
-      control.addEventListener('change', () => {
-        saveFromInputs();
-      });
-    }
-
-    this.elements.resetDefaults.addEventListener('click', async () => {
-      const preservedEnabled = this.settings.enabled;
-      const preservedPaused = [...this.settings.pausedHosts];
-      this.settings = new ExtensionSettings({
-        ...ExtensionSettings.createDefaults(),
-        enabled: preservedEnabled,
-        pausedHosts: preservedPaused,
-      });
-      this.render();
-      await this.settings.saveToStorage();
-    });
-  }
-
-  /**
-   * Reads current form control values into this.settings with numeric validation via ExtensionSettings.
-   * Updates only in-memory settings fields before persistence.
-   */
-  readInputsIntoSettings() {
-    this.settings = new ExtensionSettings({
-      ...this.settings.toPlainObject(),
-      maskMode: this.elements.maskMode.value,
-      minFemaleConfidence: Number(this.elements.femaleConfidence.value) / 100,
-      faceDetectorConfidence: Number(this.elements.detectorConfidence.value) / 100,
-      maxInferenceDimension: Number(this.elements.inferenceDimension.value),
-      irisStyle: this.elements.irisStyle.value,
-      irisHeartColor: this.elements.irisHeartColor.value,
-      irisScale: Number(this.elements.irisScale.value),
-      irisRoundness: Number(this.elements.irisRoundness.value) / 100,
-      irisEdgeFade: Number(this.elements.irisEdgeFade.value) / 100,
-      eyelidMargin: Number(this.elements.eyelidMargin.value) / 100,
-      maskOpacity: Number(this.elements.maskOpacity.value) / 100,
-      clipToEyelids: this.elements.clipEyelids.checked,
-      whiskerEnabled: this.elements.whiskerEnabled.checked,
-      whiskerColor: this.elements.whiskerColor.value,
-      whiskerOpacity: Number(this.elements.whiskerOpacity.value) / 100,
-      whiskerScale: Number(this.elements.whiskerScale.value),
-      videoIntervalMs: Number(this.elements.videoInterval.value),
-      videoInferenceDimension: Number(this.elements.videoInferenceDimension.value),
-      videoRenderDimension: Number(this.elements.videoRenderDimension.value),
-      videoBufferSync: this.elements.videoBufferSync.checked,
-      videoBufferDelayMs: Number(this.elements.videoBufferDelay.value),
-      fastVideoTracking: this.elements.fastVideoTracking.checked,
-      motionCompensation: this.elements.motionCompensation.checked,
-      minElementSizePx: Number(this.elements.minElementSize.value),
-      backend: this.elements.backendSelect.value,
-      debugOverlay: this.elements.debugOverlay.checked,
-      debugShowBoxes: this.elements.debugShowBoxes.checked,
-      debugShowFaceMesh: this.elements.debugShowFaceMesh.checked,
-      debugShowEyes: this.elements.debugShowEyes.checked,
-      debugShowIrises: this.elements.debugShowIrises.checked,
-      debugHideMasks: this.elements.debugHideMasks.checked,
-    });
-  }
-
-  /**
-   * Populates every form control, switch aria state, and paused-host list from this.settings.
-   * Calls renderOutputs() so slider percentage/scale labels stay synchronized.
-   */
-  render() {
-    this.elements.maskMode.value = this.settings.maskMode;
-    this.elements.femaleConfidence.value = String(Math.round(this.settings.minFemaleConfidence * 100));
-    this.elements.detectorConfidence.value = String(Math.round(this.settings.faceDetectorConfidence * 100));
-    this.elements.inferenceDimension.value = String(this.settings.maxInferenceDimension);
-    this.elements.irisStyle.value = this.settings.irisStyle;
-    this.elements.irisHeartColor.value = this.settings.irisHeartColor;
-    this.elements.irisScale.value = this.settings.irisScale.toFixed(2);
-    this.elements.irisRoundness.value = String(Math.round(this.settings.irisRoundness * 100));
-    this.elements.irisEdgeFade.value = String(Math.round(this.settings.irisEdgeFade * 100));
-    this.elements.eyelidMargin.value = String(Math.round(this.settings.eyelidMargin * 100));
-    this.elements.maskOpacity.value = String(Math.round(this.settings.maskOpacity * 100));
-    this.elements.clipEyelids.checked = this.settings.clipToEyelids;
-    this.elements.clipEyelids.setAttribute('aria-checked', String(this.settings.clipToEyelids));
-    this.elements.whiskerEnabled.checked = this.settings.whiskerEnabled;
-    this.elements.whiskerEnabled.setAttribute('aria-checked', String(this.settings.whiskerEnabled));
-    this.elements.whiskerColor.value = this.settings.whiskerColor;
-    this.elements.whiskerOpacity.value = String(Math.round(this.settings.whiskerOpacity * 100));
-    this.elements.whiskerScale.value = this.settings.whiskerScale.toFixed(2);
-    this.elements.videoInterval.value = String(this.settings.videoIntervalMs);
-    this.elements.videoInferenceDimension.value = String(this.settings.videoInferenceDimension);
-    this.elements.videoRenderDimension.value = String(this.settings.videoRenderDimension);
-    this.elements.videoBufferSync.checked = this.settings.videoBufferSync;
-    this.elements.videoBufferSync.setAttribute('aria-checked', String(this.settings.videoBufferSync));
-    this.elements.videoBufferDelay.value = String(this.settings.videoBufferDelayMs);
-    this.elements.videoBufferDelay.disabled = !this.settings.videoBufferSync;
-    this.elements.fastVideoTracking.checked = this.settings.fastVideoTracking;
-    this.elements.fastVideoTracking.setAttribute('aria-checked', String(this.settings.fastVideoTracking));
-    this.elements.motionCompensation.checked = this.settings.motionCompensation;
-    this.elements.motionCompensation.setAttribute('aria-checked', String(this.settings.motionCompensation));
-    this.elements.minElementSize.value = String(this.settings.minElementSizePx);
-    this.elements.backendSelect.value = this.settings.backend;
-    this.elements.debugOverlay.checked = this.settings.debugOverlay;
-    this.elements.debugOverlay.setAttribute('aria-checked', String(this.settings.debugOverlay));
-
-    const switchFields = [
-      ['debugShowBoxes', this.elements.debugShowBoxes],
-      ['debugShowFaceMesh', this.elements.debugShowFaceMesh],
-      ['debugShowEyes', this.elements.debugShowEyes],
-      ['debugShowIrises', this.elements.debugShowIrises],
-      ['debugHideMasks', this.elements.debugHideMasks],
-    ];
-    for (const [key, input] of switchFields) {
-      input.checked = this.settings[key];
-      input.setAttribute('aria-checked', String(this.settings[key]));
-    }
-
-    this.elements.pausedSites.textContent = this.settings.pausedHosts.length > 0
-      ? this.settings.pausedHosts.join(', ')
-      : 'Geen gepauzeerde websites.';
-
-    this.renderOutputs();
-  }
-
-  /**
-   * Updates all live numeric <output> elements next to range sliders.
-   * Pure DOM presentation update derived from current this.settings values.
-   */
-  renderOutputs() {
-    const marginPct = Math.round(this.settings.eyelidMargin * 100);
-    this.elements.femaleConfidenceOut.textContent = `${Math.round(this.settings.minFemaleConfidence * 100)}%`;
-    this.elements.detectorConfidenceOut.textContent = `${Math.round(this.settings.faceDetectorConfidence * 100)}%`;
-    this.elements.irisHeartColorField.hidden = this.settings.irisStyle !== 'black-heart';
-    this.elements.irisHeartColorOut.textContent = this.settings.irisHeartColor.toUpperCase();
-    this.elements.irisScaleOut.textContent = `${this.settings.irisScale.toFixed(2)}x`;
-    this.elements.irisRoundnessOut.textContent = `${Math.round(this.settings.irisRoundness * 100)}%`;
-    this.elements.irisEdgeFadeOut.textContent = `${Math.round(this.settings.irisEdgeFade * 100)}%`;
-    this.elements.eyelidMarginOut.textContent = marginPct > 0 ? `+${marginPct}%` : `${marginPct}%`;
-    this.elements.maskOpacityOut.textContent = `${Math.round(this.settings.maskOpacity * 100)}%`;
-    this.elements.whiskerColorOut.textContent = this.settings.whiskerColor.toUpperCase();
-    this.elements.whiskerOpacityOut.textContent = `${Math.round(this.settings.whiskerOpacity * 100)}%`;
-    this.elements.whiskerScaleOut.textContent = `${this.settings.whiskerScale.toFixed(2)}x`;
-    this.elements.videoIntervalOut.textContent = this.settings.videoIntervalMs === 0 ? '0 ms (direct)' : `${this.settings.videoIntervalMs} ms`;
-    this.elements.videoBufferDelayOut.textContent = `${this.settings.videoBufferDelayMs} ms`;
-    this.elements.minElementSizeOut.textContent = `${this.settings.minElementSizePx} px`;
-  }
-
-  /**
-   * Queries BackgroundService for active inference backend, timing, and error diagnostics.
-   * Updates the status banner at the top of the Advanced Options page.
-   */
-  async refreshEngineStatus() {
-    try {
-      const response = await chrome.runtime.sendMessage(
-        MessageProtocol.createMessage(
-          MessageProtocol.TARGETS.BACKGROUND,
-          MessageProtocol.TYPES.GET_ENGINE_STATUS,
-        ),
-      );
-      const status = response?.status;
-      if (!status) return;
-      if (status.lastError) {
-        this.elements.engineStatusText.textContent = `Engine-fout (${status.activeBackend}): ${status.lastError}`;
+    this.selectPage();
+    byId('version').textContent = 'Iris Shield  ' + chrome.runtime.getManifest().version;
+    chrome.storage.onChanged.addListener((changes, area) => {
+      const change = changes[ExtensionSettings.STORAGE_KEY];
+      if (!change || area !== 'local') return;
+      const incoming = new ExtensionSettings(change.newValue);
+      // A storage event can arrive while a newer drag position is on screen.
+      if (this.pending || this.saving) {
+        this.settings.enabled = incoming.enabled;
+        this.settings.pausedHosts = incoming.pausedHosts;
         return;
       }
-      const timing = status.inferenceMs > 0 ? ` · Laatste frame: ${status.inferenceMs} ms` : ' · Wacht op eerste media-analyse';
-      this.elements.engineStatusText.textContent = `Actieve backend: ${status.activeBackend}${timing}`;
+      this.settings = incoming;
+      this.render();
+    });
+  }
+
+  selectPage() {
+    const panels = [...document.querySelectorAll('.panel')];
+    const page = panels.find((p) => '#' + p.id === location.hash) ?? panels[0];
+    for (const panel of panels) panel.hidden = panel !== page;
+    for (const link of document.querySelectorAll('nav a')) {
+      if (link.hash === '#' + page.id) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    document.querySelector('h1').textContent = page.dataset.title;
+    document.title = page.dataset.title + ' · Iris Shield';
+    byId('enable-paint').hidden = page.id !== 'paint';
+    this.preview.select(page.id);
+    if (page.id === 'debug') this.refreshEngineStatus();
+    this.render();
+    window.scrollTo(0, 0);
+  }
+
+  bindEvents() {
+    for (const link of document.querySelectorAll('nav a')) {
+      link.addEventListener('click', (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        if (location.hash !== link.hash) history.pushState(null, '', link.hash);
+        this.selectPage();
+      });
+    }
+    window.addEventListener('hashchange', () => this.selectPage());
+    window.addEventListener('pagehide', () => this.flush());
+    for (const { input, key } of this.fields) {
+      const read = () => {
+        if (input.type === 'checkbox') return input.checked;
+        if (typeof this.settings[key] !== 'number') return input.value;
+        return Number(input.value) / (percentages.has(key) ? 100 : 1);
+      };
+      input.addEventListener('input', () => this.update({ [key]: read() }, false));
+      input.addEventListener('change', () => this.update({ [key]: read() }, true));
+    }
+    for (const button of document.querySelectorAll('[data-color]')) {
+      button.addEventListener('click', () => this.update({ whiskerColor: button.dataset.color }));
+    }
+    byId('reset-position').addEventListener('click', () => {
+      const defaults = ExtensionSettings.createDefaults();
+      this.update(Object.fromEntries(position.map((key) => [key, defaults[key]])));
+    });
+    byId('reset-defaults').addEventListener('click', () => {
+      if (!confirm('Alle instellingen herstellen? Gepauzeerde websites blijven behouden.')) return;
+      const { enabled, pausedHosts } = this.settings;
+      this.update({ ...ExtensionSettings.createDefaults(), enabled, pausedHosts });
+    });
+  }
+
+  update(patch, commit = true) {
+    this.preview.original = false;
+    this.settings = new ExtensionSettings({ ...this.settings.toPlainObject(), ...patch });
+    this.render();
+    byId('save-status').textContent = 'Opslaan…';
+    clearTimeout(this.pending);
+    // Keep continuous pointer motion local to the preview, then commit the last value.
+    this.pending = setTimeout(() => this.flush(), 150);
+    if (commit) this.flush();
+  }
+
+  async flush() {
+    if (!this.pending || this.saving) return;
+    clearTimeout(this.pending);
+    this.pending = null;
+    this.saving = true;
+    try {
+      await this.settings.saveToStorage();
+      if (!this.pending) byId('save-status').textContent = 'Lokaal opgeslagen';
     } catch {
-      this.elements.engineStatusText.textContent = 'Engine-status kon niet worden opgehaald.';
+      byId('save-status').textContent = 'Opslaan mislukt';
+    } finally {
+      this.saving = false;
+      if (this.pending) this.flush();
+    }
+  }
+
+  render() {
+    for (const { input, key, output } of this.fields) {
+      const setting = this.settings[key];
+      const value = percentages.has(key) ? Math.round(setting * 100) : setting;
+      if (input.type === 'checkbox') input.checked = value;
+      else if (input.value !== String(value)) input.value = value;
+      if (output) output.value = formatValue(key, value);
+      if (input.type === 'range') {
+        const pct = 100 * (value - input.min) / (input.max - input.min);
+        input.style.setProperty('--progress', pct + '%');
+        input.setAttribute('aria-valuetext', output.value);
+      }
+    }
+    byId('video-buffer-delay').disabled = !this.settings.videoBufferSync;
+    byId('female-confidence').disabled = this.settings.maskMode === 'all';
+    byId('iris-heart-color-field').hidden = this.settings.irisStyle !== 'black-heart';
+    byId('paused-sites').textContent = this.settings.pausedHosts.join(', ') || 'Geen gepauzeerde websites.';
+    for (const button of document.querySelectorAll('[data-color]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.color === this.settings.whiskerColor));
+    }
+    this.preview.render(this.settings);
+  }
+
+  async refreshEngineStatus() {
+    const label = byId('engine-status-text');
+    try {
+      const { status } = await chrome.runtime.sendMessage(MessageProtocol.createMessage(
+        MessageProtocol.TARGETS.BACKGROUND, MessageProtocol.TYPES.GET_ENGINE_STATUS,
+      ));
+      const timing = status.inferenceMs > 0 ? status.inferenceMs + ' ms per beeld' : 'Wacht op de eerste analyse';
+      label.textContent = status.activeBackend + ' · ' + (status.lastError || timing);
+    } catch {
+      label.textContent = 'Status kon niet worden opgehaald.';
     }
   }
 }

@@ -3,26 +3,153 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Iris Shield — Geavanceerde opties</title>
+  <title>Iris Shield — Instellingen</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <main class="page">
-    <header class="page-header">
-      <div>
-        <h1 class="page-title">Iris Shield — Geavanceerde opties</h1>
-        <p class="page-subtitle">Pas detectiedrempels, irisgrootte, videofrequentie en diagnose aan. Alle wijzigingen worden direct lokaal toegepast.</p>
-      </div>
-      <button id="reset-defaults" class="secondary-button" type="button">Standaardwaarden herstellen</button>
-    </header>
+  <aside>
+    <div class="brand"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"/></svg></span>Iris Shield</div>
+    <nav aria-label="Instellingen">
+      <h2>Effecten</h2>
+      <a href="#paint"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6l6 3M1 12h7m-6 6 6-3M22 6l-6 3m7 3h-7m6 6-6-3M11 10h2l-1 2z"/></svg>Whisker paint</a>
+      <a href="#iris"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"/></svg>Contactlenzen</a>
+      <h2>Instellingen</h2>
+      <a href="#detection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M9 9v1m6-1v1m-6 5q3 3 6 0"/></svg>Gezichtsdetectie</a>
+      <a href="#performance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 10l6-4v12l-6-4"/></svg>Video en prestaties</a>
+      <a href="#debug"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Diagnose</a>
+    </nav>
+    <footer>
+      <button id="reset-defaults"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 .8 6"/></svg>Alles herstellen</button>
+      <small id="version"></small>
+    </footer>
+  </aside>
+  <main>
+    <div class="workspace">
+      <header>
+        <h1>Whisker paint</h1>
+        <div class="status" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6"/></svg><span id="save-status">Lokaal opgeslagen</span></div>
+        <label id="enable-paint" for="whisker-enabled">Op websites<input id="whisker-enabled" type="checkbox" role="switch"></label>
+      </header>
+      <section id="preview" aria-label="Voorbeeld">
+        <div class="toolbar">
+          <p id="drag-tip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h20m-3-3 3 3-3 3M5 9l-3 3 3 3M12 2v20M9 5l3-3 3 3m-6 14 3 3 3-3"/></svg>Sleep op een wang om beide kanten te verplaatsen.</p>
+          <button id="compare" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M9 5H5q-2 0-2 2v10q0 2 2 2h4M15 5h4q2 0 2 2v10q0 2-2 2h-4"/></svg><span>Toon origineel</span></button>
+        </div>
+        <div class="pair">
+          <figure><canvas width="887" height="887" aria-label="Voorbeeld van voren"></canvas><figcaption>Vooraanzicht</figcaption></figure>
+          <figure><canvas width="887" height="887" aria-label="Schuin voorbeeld"></canvas><figcaption>Driekwart</figcaption></figure>
+        </div>
+      </section>
+      <section id="paint" class="panel pair" data-title="Whisker paint">
+        <div class="card">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h20m-3-3 3 3-3 3M5 9l-3 3 3 3M12 2v20M9 5l3-3 3 3m-6 14 3 3 3-3"/></svg>Plaatsing<button id="reset-position"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 .8 6"/></svg>Herstel positie</button></h2>
+          <div class="field">
+          <div class="field-header"><label for="whisker-offset-x">Afstand tot de neus</label><output for="whisker-offset-x" id="whisker-offset-x-out"></output></div>
+          <input type="range" id="whisker-offset-x" min="-30" max="30" step="1" aria-description="Positief is verder van de neus, in procenten van de wangbreedte">
+        </div>
+          <div class="field">
+          <div class="field-header"><label for="whisker-offset-y">Hoogte</label><output for="whisker-offset-y" id="whisker-offset-y-out"></output></div>
+          <input type="range" id="whisker-offset-y" min="-40" max="40" step="1" aria-description="Positief is omhoog, in procenten van de wangbreedte">
+        </div>
+          <div class="field">
+          <div class="field-header"><label for="whisker-angle">Hoek</label><output for="whisker-angle" id="whisker-angle-out"></output></div>
+          <input type="range" id="whisker-angle" min="-45" max="45" step="1" aria-description="Positief draait de uiteinden omhoog, in graden">
+        </div>
+        </div>
+        <div class="card">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14l9-11c2-2 5 1 3 3L10 16M10 16c0 5-5 5-8 4 3-1 1-5 5-6q2 0 3 2z"/></svg>Stijl</h2>
+          <div class="field">
+          <div class="field-header"><label for="whisker-scale">Grootte</label><output for="whisker-scale" id="whisker-scale-out"></output></div>
+          <input type="range" id="whisker-scale" min="0.5" max="1.4" step="0.01" aria-description="Schaalfactor">
+        </div>
+          <div class="field">
+          <div class="field-header"><label for="whisker-opacity">Dekking</label><output for="whisker-opacity" id="whisker-opacity-out"></output></div>
+          <input type="range" id="whisker-opacity" min="15" max="100" step="1" aria-description="Procent">
+        </div>
+          <div class="field palette">
+            <label for="whisker-color">Kleur</label>
+            <button data-color="#1c1917" style="--swatch:#1c1917" aria-label="Inkt" title="Inkt"></button>
+            <button data-color="#644435" style="--swatch:#644435" aria-label="Kastanje" title="Kastanje"></button>
+            <button data-color="#ab5261" style="--swatch:#ab5261" aria-label="Rozenhout" title="Rozenhout"></button>
+            <button data-color="#e39385" style="--swatch:#e39385" aria-label="Perzik" title="Perzik"></button>
+            <button data-color="#9471b5" style="--swatch:#9471b5" aria-label="Lavendel" title="Lavendel"></button>
+            <button data-color="#ffffff" style="--swatch:#ffffff" aria-label="Wit" title="Wit"></button>
+            <label class="picker"><input type="color" id="whisker-color" aria-label="Eigen kleur"><output id="whisker-color-out" for="whisker-color"></output></label>
+          </div>
+        </div>
+      </section>
+      <section id="iris" class="panel card" data-title="Contactlenzen" hidden>
 
-    <section class="status-banner" aria-label="Engine status">
-      <span id="engine-status-text">Engine-status laden...</span>
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="iris-style">Lensstijl</label>
+          </div>
+          <select id="iris-style" class="select-input">
+            <option value="black">Zwart (contactlens)</option>
+            <option value="sclera">Oogwit (witte sclera-kleur)</option>
+            <option value="black-heart">Zwart met gekleurd hartje</option>
+          </select>
+        </div>
+
+        <div id="iris-heart-color-field" class="field" hidden>
+          <div class="field-header">
+            <label class="field-label" for="iris-heart-color">Kleur hartje</label>
+            <output id="iris-heart-color-out" class="field-value" for="iris-heart-color">#ff4d8d</output>
+          </div>
+          <div class="color-row">
+            <input id="iris-heart-color" class="color-input" type="color" value="#ff4d8d">
+            </div>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="iris-scale">Lensgrootte</label>
+            <output id="iris-scale-out" class="field-value" for="iris-scale">1.15x</output>
+          </div>
+          <input id="iris-scale" class="range-input" type="range" min="0.60" max="2.20" step="0.04">
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="iris-roundness">Algemene ronding</label>
+            <output id="iris-roundness-out" class="field-value" for="iris-roundness">100%</output>
+          </div>
+          <input id="iris-roundness" class="range-input" type="range" min="50" max="100" step="5">
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="iris-edge-fade">Zachtheid van de rand</label>
+            <output id="iris-edge-fade-out" class="field-value" for="iris-edge-fade">35%</output>
+          </div>
+          <input id="iris-edge-fade" class="range-input" type="range" min="0" max="80" step="5">
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="eyelid-margin">Marge bij oogleden</label>
+            <output id="eyelid-margin-out" class="field-value" for="eyelid-margin">+4%</output>
+          </div>
+          <input id="eyelid-margin" class="range-input" type="range" min="-10" max="25" step="1">
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="mask-opacity">Dekking</label>
+            <output id="mask-opacity-out" class="field-value" for="mask-opacity">100%</output>
+          </div>
+          <input id="mask-opacity" class="range-input" type="range" min="30" max="100" step="5">
+        </div>
+
+        <label class="toggle-row" for="clip-eyelids">
+          <span class="toggle-copy">
+            <span class="field-label">Begrens binnen oogleden</span>
+            <span class="field-hint">Houdt de zwarte cirkel netjes binnen het geopende oog bij knipperen.</span>
+          </span>
+          <input id="clip-eyelids" class="switch-input" type="checkbox" switch>
+        </label>
     </section>
-
-    <div class="sections-grid">
-      <section class="card" aria-labelledby="heading-detection">
-        <h2 id="heading-detection" class="card-title">Detectie en zekerheid</h2>
+      <section id="detection" class="panel card" data-title="Gezichtsdetectie" hidden>
 
         <div class="field">
           <label class="field-label" for="mask-mode">Maskeermodus</label>
@@ -30,7 +157,7 @@
             <option value="female">Alleen vrouwelijke gezichten</option>
             <option value="all">Alle gedetecteerde gezichten</option>
           </select>
-          <p class="field-hint">Kies "Alle gedetecteerde gezichten" als je ook bij twijfelgevallen altijd zwarting wilt.</p>
+          <p class="field-hint">Kies op welke gezichten de effecten verschijnen.</p>
         </div>
 
         <div class="field">
@@ -39,7 +166,7 @@
             <output id="female-confidence-out" class="field-value" for="female-confidence">45%</output>
           </div>
           <input id="female-confidence" class="range-input" type="range" min="5" max="95" step="5">
-          <p class="field-hint">Lager pakt meer vrouwelijke gezichten (ook bij zijprofiel of lagere resolutie); hoger is strenger.</p>
+          <p class="field-hint">Lager pakt meer vrouwelijke gezichten (ook bij zijprofiel of lagere resolutie). Hoger is strenger.</p>
         </div>
 
         <div class="field">
@@ -64,128 +191,10 @@
             <option value="1920">1920 px (Full HD detail)</option>
             <option value="0">Origineel (volledige resolutie)</option>
           </select>
-          <p class="field-hint">Bepaalt de AI-resolutie voor stilstaande foto's; hoger herkent kleine of verre gezichten nauwkeuriger.</p>
+          <p class="field-hint">Bepaalt de AI-resolutie voor stilstaande foto's. Hoger herkent kleine of verre gezichten nauwkeuriger.</p>
         </div>
-      </section>
-
-      <section class="card" aria-labelledby="heading-iris">
-        <h2 id="heading-iris" class="card-title">Iris-maskering</h2>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="iris-style">Contactlens-stijl</label>
-          </div>
-          <select id="iris-style" class="select-input">
-            <option value="black">Zwart (contactlens)</option>
-            <option value="sclera">Oogwit (witte sclera-kleur)</option>
-            <option value="black-heart">Zwart met gekleurd hartje</option>
-          </select>
-          <p class="field-hint">Kies zwarte contactlenzen, een witte sclera-kleur of zwart met een hartje in het midden.</p>
-        </div>
-
-        <div id="iris-heart-color-field" class="field" hidden>
-          <div class="field-header">
-            <label class="field-label" for="iris-heart-color">Hartje-kleur</label>
-            <output id="iris-heart-color-out" class="field-value" for="iris-heart-color">#ff4d8d</output>
-          </div>
-          <div class="color-row">
-            <input id="iris-heart-color" class="color-input" type="color" value="#ff4d8d">
-            <p class="field-hint">Kleur van het hartje in de zwarte contactlens.</p>
-          </div>
-        </div>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="iris-scale">Irisgrootte schaal</label>
-            <output id="iris-scale-out" class="field-value" for="iris-scale">1.15x</output>
-          </div>
-          <input id="iris-scale" class="range-input" type="range" min="0.60" max="2.20" step="0.04">
-          <p class="field-hint">Vergroot of verklein de lens op basis van algemene irisronding.</p>
-        </div>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="iris-roundness">Algemene ronding</label>
-            <output id="iris-roundness-out" class="field-value" for="iris-roundness">100%</output>
-          </div>
-          <input id="iris-roundness" class="range-input" type="range" min="50" max="100" step="5">
-          <p class="field-hint">Houdt de zwarte iris gelijkmatig rond (100%), onafhankelijk van hoe ver het oog gesloten is.</p>
-        </div>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="iris-edge-fade">Rand-fade transparantie</label>
-            <output id="iris-edge-fade-out" class="field-value" for="iris-edge-fade">35%</output>
-          </div>
-          <input id="iris-edge-fade" class="range-input" type="range" min="0" max="80" step="5">
-          <p class="field-hint">Laat zowel de irisrand als de wimper- en hoekovergangen zacht transparant uitfaden.</p>
-        </div>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="eyelid-margin">Ooglid-opening marge (geslotenheid)</label>
-            <output id="eyelid-margin-out" class="field-value" for="eyelid-margin">+4%</output>
-          </div>
-          <input id="eyelid-margin" class="range-input" type="range" min="-10" max="25" step="1">
-          <p class="field-hint">Regelt los van de ronding waar de vervagende wimperrand begint (+4% geeft zachte overgang).</p>
-        </div>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="mask-opacity">Dekking van zwarting</label>
-            <output id="mask-opacity-out" class="field-value" for="mask-opacity">100%</output>
-          </div>
-          <input id="mask-opacity" class="range-input" type="range" min="30" max="100" step="5">
-        </div>
-
-        <label class="toggle-row" for="clip-eyelids">
-          <span class="toggle-copy">
-            <span class="field-label">Begrens binnen oogleden</span>
-            <span class="field-hint">Houdt de zwarte cirkel netjes binnen het geopende oog bij knipperen.</span>
-          </span>
-          <input id="clip-eyelids" class="switch-input" type="checkbox" switch>
-        </label>
-
-        <label class="toggle-row" for="whisker-enabled">
-          <span class="toggle-copy">
-            <span class="field-label">Whisker paint (snorharen over kaken)</span>
-            <span class="field-hint">Tekent gebogen snorharen over de wangen en kaaklijn van gedetecteerde gezichten.</span>
-          </span>
-          <input id="whisker-enabled" class="switch-input" type="checkbox" switch>
-        </label>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="whisker-color">Whisker kleur</label>
-            <output id="whisker-color-out" class="field-value" for="whisker-color">#1C1917</output>
-          </div>
-          <div class="color-row">
-            <input id="whisker-color" class="color-input" type="color" value="#1c1917">
-            <p class="field-hint">Kies de verfkleur van de snorharen op de wangen en kaken.</p>
-          </div>
-        </div>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="whisker-opacity">Whisker dekking (opacity)</label>
-            <output id="whisker-opacity-out" class="field-value" for="whisker-opacity">85%</output>
-          </div>
-          <input id="whisker-opacity" class="range-input" type="range" min="15" max="100" step="5">
-          <p class="field-hint">Regelt hoe doorschijnend de snorharen op de huid worden getekend.</p>
-        </div>
-
-        <div class="field">
-          <div class="field-header">
-            <label class="field-label" for="whisker-scale">Whisker breedte</label>
-            <output id="whisker-scale-out" class="field-value" for="whisker-scale">0.90x</output>
-          </div>
-          <input id="whisker-scale" class="range-input" type="range" min="0.50" max="1.40" step="0.05">
-          <p class="field-hint">Past aan hoe ver de snorharen over de wangen en kaken lopen (stopt automatisch achter haar).</p>
-        </div>
-      </section>
-
-      <section class="card" aria-labelledby="heading-performance">
-        <h2 id="heading-performance" class="card-title">Video en prestaties</h2>
+    </section>
+      <section id="performance" class="panel card" data-title="Video en prestaties" hidden>
 
         <div class="field">
           <div class="field-header">
@@ -193,7 +202,7 @@
             <output id="video-interval-out" class="field-value" for="video-interval">16 ms</output>
           </div>
           <input id="video-interval" class="range-input" type="range" min="0" max="64" step="2">
-          <p class="field-hint">Lager volgt snelle bewegingen met minimale vertraging; hoger bespaart GPU/batterij.</p>
+          <p class="field-hint">Lager volgt snelle bewegingen met minimale vertraging. Hoger bespaart GPU/batterij.</p>
         </div>
 
         <div class="field">
@@ -209,7 +218,7 @@
             <option value="1920">1920 px (Full HD detail)</option>
             <option value="0">Origineel (volledige resolutie)</option>
           </select>
-          <p class="field-hint">Zelfde schaal voor videoframes; hoger geeft nauwkeuriger oogdetail, lager draait lichter op GPU.</p>
+          <p class="field-hint">Een hogere resolutie geeft meer oogdetail en vraagt meer rekenkracht.</p>
         </div>
 
         <div class="field">
@@ -226,7 +235,7 @@
 
         <label class="toggle-row" for="video-buffer-sync">
           <span class="toggle-copy">
-            <span class="field-label">Video + audio buffer-sync (delay tegen achterlopen)</span>
+            <span class="field-label">Video en audio synchroniseren</span>
             <span class="field-hint">Vertraagt het beeld zodat de irismaskers op tijd klaar zijn. Als de browser audiovertraging blokkeert, kan het geluid voorlopen.</span>
           </span>
           <input id="video-buffer-sync" class="switch-input" type="checkbox" switch>
@@ -234,7 +243,7 @@
 
         <div class="field">
           <div class="field-header">
-            <label class="field-label" for="video-buffer-delay">Buffer-vertraging (delay)</label>
+            <label class="field-label" for="video-buffer-delay">Buffervertraging</label>
             <output id="video-buffer-delay-out" class="field-value" for="video-buffer-delay">300 ms</output>
           </div>
           <input id="video-buffer-delay" class="range-input" type="range" min="80" max="1000" step="20">
@@ -244,7 +253,7 @@
         <label class="toggle-row" for="fast-video-tracking">
           <span class="toggle-copy">
             <span class="field-label">Snelle video-tracking (geslacht cachen)</span>
-            <span class="field-hint">Slaat zware geslachtsherkenning over op tussenliggende frames voor 2-3x hogere videosnelheid.</span>
+            <span class="field-hint">Hergebruikt de laatste classificatie op tussenliggende beelden.</span>
           </span>
           <input id="fast-video-tracking" class="switch-input" type="checkbox" switch>
         </label>
@@ -252,7 +261,7 @@
         <label class="toggle-row" for="motion-compensation">
           <span class="toggle-copy">
             <span class="field-label">Bewegingsvoorspelling en vloeiende demping</span>
-            <span class="field-hint">Voorspelt en dempt oogbewegingen op 60 fps zodat zwarte stippen niet trillen.</span>
+            <span class="field-hint">Volgt snelle oogbewegingen en dempt kleine trillingen.</span>
           </span>
           <input id="motion-compensation" class="switch-input" type="checkbox" switch>
         </label>
@@ -269,15 +278,14 @@
         <div class="field">
           <label class="field-label" for="backend-select">AI-rekenengine</label>
           <select id="backend-select" class="select-input">
-            <option value="auto">Automatisch (CPU bij videotracking, WebGL bij foto�s)</option>
+            <option value="auto">Automatisch (CPU bij videotracking, WebGL bij foto’s)</option>
             <option value="webgl">WebGL (GPU)</option>
             <option value="cpu">CPU</option>
           </select>
         </div>
-      </section>
-
-      <section class="card" aria-labelledby="heading-debug">
-        <h2 id="heading-debug" class="card-title">Diagnose en kalibratie</h2>
+    </section>
+      <section id="debug" class="panel card" data-title="Diagnose" hidden>
+        <p id="engine-status-text">Status ophalen…</p>
 
         <label class="toggle-row" for="debug-overlay">
           <span class="toggle-copy">
@@ -333,10 +341,9 @@
           <label class="field-label" for="paused-sites">Gepauzeerde websites</label>
           <p id="paused-sites" class="field-hint">Geen gepauzeerde websites.</p>
         </div>
-      </section>
+    </section>
     </div>
   </main>
-
   <script type="module" src="options.js"></script>
 </body>
 </html>

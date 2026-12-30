@@ -30,6 +30,9 @@ export class ExtensionSettings {
       whiskerColor: '#1c1917',
       whiskerOpacity: 0.85,
       whiskerScale: 0.90,
+      whiskerOffsetX: 0,
+      whiskerOffsetY: 0,
+      whiskerAngle: 0,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
       videoRenderDimension: 0,
@@ -90,6 +93,9 @@ export class ExtensionSettings {
       : defaults.whiskerColor;
     this.whiskerOpacity = ExtensionSettings.clampNumber(state.whiskerOpacity, 0.15, 1.0, defaults.whiskerOpacity);
     this.whiskerScale = ExtensionSettings.clampNumber(state.whiskerScale, 0.50, 1.40, defaults.whiskerScale);
+    this.whiskerOffsetX = Math.round(ExtensionSettings.clampNumber(state.whiskerOffsetX, -30, 30, defaults.whiskerOffsetX));
+    this.whiskerOffsetY = Math.round(ExtensionSettings.clampNumber(state.whiskerOffsetY, -40, 40, defaults.whiskerOffsetY));
+    this.whiskerAngle = Math.round(ExtensionSettings.clampNumber(state.whiskerAngle, -45, 45, defaults.whiskerAngle));
     this.maxInferenceDimension = ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension))
       ? Number(state.maxInferenceDimension)
       : defaults.maxInferenceDimension;
@@ -174,6 +180,9 @@ export class ExtensionSettings {
       this.eyelidMargin.toFixed(2),
       this.whiskerEnabled ? 1 : 0,
       this.whiskerScale.toFixed(2),
+      this.whiskerOffsetX,
+      this.whiskerOffsetY,
+      this.whiskerAngle,
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0,
@@ -203,6 +212,9 @@ export class ExtensionSettings {
       whiskerColor: this.whiskerColor,
       whiskerOpacity: this.whiskerOpacity,
       whiskerScale: this.whiskerScale,
+      whiskerOffsetX: this.whiskerOffsetX,
+      whiskerOffsetY: this.whiskerOffsetY,
+      whiskerAngle: this.whiskerAngle,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
       videoRenderDimension: this.videoRenderDimension,

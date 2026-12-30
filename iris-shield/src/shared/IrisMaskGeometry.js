@@ -23,8 +23,9 @@ export class IrisMaskGeometry {
    * Creates an IrisMaskGeometry value object with normalized geometry, lighting, sclera tone, and eyelid polygon.
    * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
    */
-  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], glint, side = null, eyelidPolygon = [] }) {
+  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], glint, side = null, eyePatch = null, eyelidPolygon = [] }) {
     this.side = side;
+    this.eyePatch = eyePatch?.length === 45 ? eyePatch : null;
     this.cx = cx;
     this.cy = cy;
     this.rx = rx;
@@ -89,9 +90,9 @@ export class IrisMaskGeometry {
           return null;
         }
         const widthRatioScale = otherW > 0 && spec.pose ? Math.min(1.0, spec.pose.eyeW / otherW) : 1.0;
-        const yawScale = yawRad > 0.05
-          ? Math.max(0.46, Math.min(1.0, Math.cos(yawRad * 0.85)))
-          : Math.max(0.52, widthRatioScale);
+        // Blend measured foreshortening continuously through the frontal pose.
+        const yawScale = Math.max(0.46, Math.cos(yawRad * 0.85)
+          * (0.72 + 0.28 * Math.max(0.5, widthRatioScale)));
 
         const mask = IrisMaskGeometry.fromEyeAnnotations(
           spec.iris,
@@ -101,7 +102,17 @@ export class IrisMaskGeometry {
           frameHeight,
           { irisScale, irisRoundness, clipToEyelids, eyelidMargin, yawScale, precomputedPose: spec.pose },
         );
-        if (mask) mask.side = idx === 0 ? 'left' : 'right';
+        if (mask) {
+          mask.side = idx === 0 ? 'left' : 'right';
+          // Follow the directed head axis beyond 90 degrees. An ellipse alone
+          // has no top, but corneal lighting and the heart design do.
+          const a = face.mesh?.[33], b = face.mesh?.[263];
+          if (a && b && Math.hypot(b[1] - a[1], b[0] - a[0]) > 4) {
+            const roll = Math.atan2(b[1] - a[1], b[0] - a[0]);
+            const local = IrisMaskGeometry.normalizeEllipseAngle(mask.rotationRad - roll);
+            mask.rotationRad = roll + 0.68 * local;
+          }
+        }
         return mask;
       })
       .filter(Boolean);
@@ -272,13 +283,12 @@ export class IrisMaskGeometry {
   }
 
   /**
-   * Interpolates two ellipse roll angles smoothly across the shortest arc modulo pi.
+   * Interpolates directed roll across the shortest arc without flipping the lens artwork.
    * Prevents spurious spin flips when head tilt approaches vertical orientations.
    */
   static lerpAngleRad(fromRad, toRad, t) {
-    const period = Math.PI;
-    const delta = ((((toRad - fromRad) + period * 0.5) % period) + period) % period - period * 0.5;
-    return IrisMaskGeometry.normalizeEllipseAngle(fromRad + delta * t);
+    const delta = toRad - fromRad;
+    return fromRad + Math.atan2(Math.sin(delta), Math.cos(delta)) * t;
   }
 
   /**
@@ -349,6 +359,7 @@ export class IrisMaskGeometry {
   toPlainObject() {
     return {
       side: this.side,
+      eyePatch: this.eyePatch,
       cx: this.cx,
       cy: this.cy,
       rx: this.rx,

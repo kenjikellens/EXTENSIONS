@@ -117,7 +117,8 @@ export class MediaPipeFaceConverter {
 
     const pitch = Math.atan2(r21, r22);
     const yaw = Math.atan2(-r20, Math.hypot(r00, r10));
-    const roll = Math.atan2(r10, r00);
+    // MediaPipe's transform has Y up, whereas the canvas and mesh have Y down.
+    const roll = Math.atan2(-r10, r00);
     return {
       pitch: Number.isFinite(pitch) ? pitch : 0,
       yaw: Number.isFinite(yaw) ? yaw : 0,

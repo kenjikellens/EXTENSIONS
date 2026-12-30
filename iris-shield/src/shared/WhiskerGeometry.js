@@ -3,11 +3,11 @@
  */
 export class WhiskerGeometry {
   static MIN_CHEEK_SPAN_PX = 6;
-  static DEFAULT_THICKNESS_RATIO = 0.0135;
+  static DEFAULT_THICKNESS_RATIO = 0.029;
   static DEFAULT_WHISKER_SCALE = 0.90;
-  static OUTER_REACH_BASE = 0.64;
-  static INNER_OFFSET_RATIO = 0.04;
-  static FAN_STEP_RAD = (13 * Math.PI) / 180;
+  static OUTER_REACH_BASE = 0.84;
+  static INNER_OFFSET_RATIO = 0.012;
+  static FAN_STEP_RAD = (14 * Math.PI) / 180;
 
   /**
    * Creates a WhiskerGeometry instance holding cheek groups of normalized quadratic strokes and ambient light.
@@ -26,7 +26,8 @@ export class WhiskerGeometry {
     face,
     frameWidth,
     frameHeight,
-    { ambientLight = 0.65, whiskerScale = WhiskerGeometry.DEFAULT_WHISKER_SCALE } = {},
+    { ambientLight = 0.65, whiskerScale = WhiskerGeometry.DEFAULT_WHISKER_SCALE,
+      whiskerOffsetX = 0, whiskerOffsetY = 0, whiskerAngle = 0 } = {},
   ) {
     const light = typeof ambientLight === 'number' ? ambientLight : 0.65;
     if (!face || !frameWidth || !frameHeight) return null;
@@ -48,22 +49,64 @@ export class WhiskerGeometry {
     });
 
     if (!filtered.length) return null;
+    if (whiskerOffsetX || whiskerOffsetY || whiskerAngle) {
+      const up = mesh?.length >= 455 ? WhiskerGeometry.faceUp(mesh) : [0, -1];
+      for (const cheek of filtered) {
+        WhiskerGeometry.positionCheek(cheek, frameWidth, frameHeight, up, maxSpan,
+          whiskerOffsetX, whiskerOffsetY, whiskerAngle);
+      }
+    }
     return new WhiskerGeometry({ cheeks: filtered, ambientLight: light });
   }
 
-  /**
-   * Builds paired left/right radial cheek-to-jaw whisker arcs from MediaPipe 468-point landmarks.
-   * Fans top, middle, and bottom whiskers with identical angular steps around the cheek midline.
-   */
+  // Move in face space. The far cheek is foreshortened horizontally but both
+  // cheeks travel the same distance vertically. Rotate in pixels, even on 16:9 video.
+  static positionCheek(cheek, width, height, [ux, uy], maxSpan, offsetX, offsetY, degrees) {
+    const sign = cheek.side === 'right' ? -1 : 1;
+    const out = sign * offsetX * cheek.spanNorm * width / 100;
+    const up = offsetY * maxSpan * width / 100;
+    const angle = -sign * degrees * Math.PI / 180;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const [x, y] = cheek.strokes[Math.floor(cheek.strokes.length / 2)].start;
+    const move = ([px, py]) => {
+      const dx = (px - x) * width, dy = (py - y) * height;
+      return [
+        x + (dx * cos - dy * sin - uy * out + ux * up) / width,
+        y + (dx * sin + dy * cos + ux * out + uy * up) / height,
+      ];
+    };
+    [cheek.centerX, cheek.centerY] = move([cheek.centerX, cheek.centerY]);
+    for (const stroke of cheek.strokes) {
+      stroke.start = move(stroke.start);
+      stroke.control = move(stroke.control);
+      stroke.end = move(stroke.end);
+    }
+  }
+
+  static faceUp(mesh) {
+    // Estimate the roll from three facial axes. Jaw movement or a foreshortened
+    // eye line alone should not rotate the entire fan.
+    const vertical = WhiskerGeometry.normalizeUpVector(mesh[10], mesh[152]);
+    let ux = vertical[0], uy = vertical[1];
+    for (const [a, b, weight] of [[33, 263, 1.4], [61, 291, 0.6]]) {
+      if (!mesh[a] || !mesh[b]) continue;
+      const dx = mesh[b][0] - mesh[a][0], dy = mesh[b][1] - mesh[a][1];
+      const length = Math.hypot(dx, dy);
+      if (length < 4 || (dy * vertical[0] - dx * vertical[1]) < 0.7 * length) continue;
+      ux += weight * dy / length;
+      uy -= weight * dx / length;
+    }
+    const magnitude = Math.hypot(ux, uy);
+    return [ux / magnitude, uy / magnitude];
+  }
+
   static buildCheeksFromMesh(mesh, frameWidth, frameHeight, whiskerScale = 0.90) {
     const nose = mesh[1] ?? mesh[4];
-    const forehead = mesh[10];
-    const chin = mesh[152];
-    const upDir = WhiskerGeometry.normalizeUpVector(forehead, chin);
+    const upDir = WhiskerGeometry.faceUp(mesh);
 
-    const rightOrigin = WhiskerGeometry.lerpPoint(mesh[203], mesh[205], 0.36);
+    const rightOrigin = WhiskerGeometry.lerpPoint(mesh[203], mesh[205], 0.22);
     const rightOuter = WhiskerGeometry.lerpPoint(mesh[147], mesh[93], 0.62);
-    const leftOrigin = WhiskerGeometry.lerpPoint(mesh[423], mesh[425], 0.36);
+    const leftOrigin = WhiskerGeometry.lerpPoint(mesh[423], mesh[425], 0.22);
     const leftOuter = WhiskerGeometry.lerpPoint(mesh[376], mesh[323], 0.62);
 
     const specs = [
@@ -93,7 +136,10 @@ export class WhiskerGeometry {
     if (!origin || !outerAnchor) return [];
     const baseDx = outerAnchor[0] - origin[0];
     const baseDy = outerAnchor[1] - origin[1];
-    const baseLen = Math.hypot(baseDx, baseDy);
+    // A profile may project the hidden cheek behind the nose.
+    const outward = sideSign * (baseDy * upDir[0] - baseDx * upDir[1]);
+    if (outward <= 0) return [];
+    const baseLen = Math.min(Math.hypot(baseDx, baseDy), outward * 1.24);
     if (baseLen < WhiskerGeometry.MIN_CHEEK_SPAN_PX) return [];
 
     // On the far cheek the projected jaw can slope steeply toward the ear.
@@ -105,9 +151,9 @@ export class WhiskerGeometry {
     const centerTiltRad = -sideSign * ((4 * Math.PI) / 180);
     const step = WhiskerGeometry.FAN_STEP_RAD;
     const rows = [
-      { startUpOffset: 0.077, outward: 0.032, angle: centerTiltRad - sideSign * step, lengthMult: 0.90, arch: 0.115 },
+      { startUpOffset: 0.103, outward: 0.032, angle: centerTiltRad - sideSign * step, lengthMult: 0.90, arch: 0.115 },
       { startUpOffset: 0, outward: 0, angle: centerTiltRad, lengthMult: 1.00, arch: 0.085 },
-      { startUpOffset: -0.080, outward: 0.027, angle: centerTiltRad + sideSign * step, lengthMult: 0.81, arch: 0.045 },
+      { startUpOffset: -0.105, outward: 0.027, angle: centerTiltRad + sideSign * step, lengthMult: 0.81, arch: 0.045 },
     ];
 
     return rows.map((row) => {
@@ -135,7 +181,11 @@ export class WhiskerGeometry {
     let sumY = 0;
     let totalSpanPx = 0;
     const strokes = [];
-    const outerRatio = Math.min(0.95, WhiskerGeometry.INNER_OFFSET_RATIO + WhiskerGeometry.OUTER_REACH_BASE * whiskerScale);
+    // Give the default paint most of the cheek and preserve slider travel up to 1.4x.
+    const reach = whiskerScale <= 0.90
+      ? WhiskerGeometry.OUTER_REACH_BASE * whiskerScale / 0.90
+      : WhiskerGeometry.OUTER_REACH_BASE + (whiskerScale - 0.90) * 0.26;
+    const outerRatio = WhiskerGeometry.INNER_OFFSET_RATIO + reach;
 
     for (const [inner, outer, archFactor] of valid) {
       const dx = outer[0] - inner[0];
@@ -165,12 +215,13 @@ export class WhiskerGeometry {
       sumY += midY / frameHeight;
       totalSpanPx += spanPx;
 
+      const thickness = spanPx * WhiskerGeometry.DEFAULT_THICKNESS_RATIO * Math.sqrt(whiskerScale / 0.9);
       strokes.push({
         start: [sx / frameWidth, sy / frameHeight],
         control: [cx / frameWidth, cy / frameHeight],
         end: [ex / frameWidth, ey / frameHeight],
         visibleReach: 1,
-        widthNorm: Math.min(0.0055, Math.max(0.00048, (spanPx * WhiskerGeometry.DEFAULT_THICKNESS_RATIO) / Math.max(frameWidth, frameHeight))),
+        widthNorm: Math.min(0.012, Math.max(0.00065, thickness / Math.max(frameWidth, frameHeight))),
       });
     }
 
@@ -281,7 +332,7 @@ export class WhiskerGeometry {
         control: [contentRect.x + stroke.control[0] * contentRect.width, contentRect.y + stroke.control[1] * contentRect.height],
         end: [contentRect.x + stroke.end[0] * contentRect.width, contentRect.y + stroke.end[1] * contentRect.height],
         visibleReach: Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1,
-        widthPx: Math.max(1.05, stroke.widthNorm * scaleBase),
+        widthPx: Math.max(1.45, stroke.widthNorm * scaleBase),
       })),
     }));
   }

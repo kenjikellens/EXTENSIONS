@@ -19,9 +19,9 @@ export class VideoMediaTarget extends MediaTarget {
    */
   constructor(element, callbacks) {
     super(element, callbacks);
-    this.mediaId = `vid-${++VideoMediaTarget.nextMediaId}`;
+    this.mediaId = `vid-${performance.timeOrigin}-${++VideoMediaTarget.nextMediaId}`;
     this.smoother = new TemporalIrisSmoother();
-    this.motionPredictor = new IrisMotionPredictor();
+    this.motionPredictor = new IrisMotionPredictor(element);
     this.audioDelay = new SyncedAudioDelay(element);
     this.videoBuffer = new SyncedVideoBuffer(element);
     this.isBufferRenderingActive = false;
@@ -42,6 +42,7 @@ export class VideoMediaTarget extends MediaTarget {
 
     this.boundReset = () => {
       this.generation++;
+      this.generationStart = performance.now();
       this.lastInferenceAt = -Infinity;
       this.lastBufferPushAt = -Infinity;
       this.presentationTime = null;
@@ -220,11 +221,20 @@ export class VideoMediaTarget extends MediaTarget {
       ? this.videoBuffer.getMasksForTimestamp(now - delay,
           this.callbacks.getSettings().motionCompensation ? this.motionPredictor : null)
       : null;
+    const hand = this.externalResult && this.videoBuffer.handsAt(now - delay);
+    if (hand) {
+      this.externalResult.masks = hand.filterEyes(this.externalResult.masks);
+      this.externalResult.whiskers = hand.filterWhiskers(this.externalResult.whiskers);
+    }
     return this.externalResult;
   }
 
   getRenderableMasks(now = performance.now()) {
-    if (this.activeExternalOverlay) return this.externalSample(now)?.masks ?? this.masks;
+    if (this.activeExternalOverlay) {
+      const synced = this.externalSample(now);
+      if (synced) return synced.masks;
+      return this.videoBuffer.handsAt(now)?.filterEyes(this.masks) ?? this.masks;
+    }
 
     const enabled = !this.isBufferRenderingActive
       && !this.element.paused
@@ -232,7 +242,9 @@ export class VideoMediaTarget extends MediaTarget {
       && Boolean(this.callbacks.getSettings().motionCompensation);
     if (!this.element.paused && now - this.motionPredictor.capturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
     const masks = this.motionPredictor.getPredictedMasks(this.presentationTime ?? now, enabled);
-    return this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
+    const visible = this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
+    const hand = this.videoBuffer.handsAt(this.element.paused ? this.lastInferenceAt : this.presentationTime ?? now);
+    return hand ? hand.filterEyes(visible) : visible;
   }
 
   /**
@@ -240,14 +252,20 @@ export class VideoMediaTarget extends MediaTarget {
    * Returns exact smoothed whiskers when video playback is paused.
    */
   getRenderableWhiskers(now = performance.now()) {
-    if (this.activeExternalOverlay) return this.externalSample(now)?.whiskers ?? this.whiskers;
+    if (this.activeExternalOverlay) {
+      const synced = this.externalSample(now);
+      if (synced) return synced.whiskers;
+      return this.videoBuffer.handsAt(now)?.filterWhiskers(this.whiskers) ?? this.whiskers;
+    }
 
     const enabled = !this.isBufferRenderingActive
       && !this.element.paused
       && !this.element.ended
       && Boolean(this.callbacks.getSettings().motionCompensation);
     if (!this.element.paused && now - this.motionPredictor.whiskerCapturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
-    return this.motionPredictor.getPredictedWhiskers(this.presentationTime ?? now, enabled);
+    const whiskers = this.motionPredictor.getPredictedWhiskers(this.presentationTime ?? now, enabled);
+    const hand = this.videoBuffer.handsAt(this.element.paused ? this.lastInferenceAt : this.presentationTime ?? now);
+    return hand ? hand.filterWhiskers(whiskers) : whiskers;
   }
 
   /**
@@ -462,7 +480,8 @@ export class VideoMediaTarget extends MediaTarget {
         if (this.activeExternalOverlay || (frame !== this.lastOverlayFrame
             && (this.masks?.length || this.whiskers?.length || this.debugFaces?.length))) {
           this.lastOverlayFrame = frame;
-          this.callbacks.onMasksUpdated(false);
+          if (this.callbacks.paintVideoFrame) this.callbacks.paintVideoFrame(now);
+          else this.callbacks.onMasksUpdated(false);
         }
       }
       if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
@@ -497,21 +516,30 @@ export class VideoMediaTarget extends MediaTarget {
     this.lastInferenceAt = capturedAt;
     let timer;
     try {
-      const dataUrl = await this.captureElementAsDataUrl(true);
+      // Sample the bitmap already queued for display, even if the decoder has
+      // advanced since requestVideoFrameCallback. drawImage snapshots it synchronously.
+      const queued = this.videoBuffer?.frames.at(-1);
+      const source = queued?.capturedAt === capturedAt ? queued.handle : this.element;
+      const dataUrl = await this.captureElementAsDataUrl(true, source);
       if (!dataUrl || this.isDisposed || generation !== this.generation) return;
       // A stalled extension message must not lock this player indefinitely.
       const analysis = this.callbacks.analyzeFrame(dataUrl, {
         mediaId: this.mediaId,
+        capturedAt,
+        paused: this.element.paused,
         maxInferenceDimension: this.getMaxInferenceDimension(),
       });
       const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('Video analysis timeout')), VideoMediaTarget.ANALYSIS_TIMEOUT_MS);
       });
-      const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await Promise.race([analysis, timeout]);
+      const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded, handSample } = await Promise.race([analysis, timeout]);
       if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
         // Delayed playback can see both sides of a sample. Feeding it the live
         // predictor's trailing average would make every overlay follow the face late.
-        const eyesHidden = !masks.length && femaleFaceCount > 0;
+        if (handSample && handSample.capturedAt >= (this.generationStart ?? 0)) this.videoBuffer.attachHands(handSample);
+        const covered = !femaleFaceCount && this.videoBuffer.handsAt(capturedAt);
+        if (covered) this.smoother.reset();
+        const eyesHidden = !masks.length && (femaleFaceCount > 0 || Boolean(covered));
         this.videoBuffer.attachAnalysisResult(capturedAt, masks, debugFaces, whiskers, eyesHidden);
         const delayed = this.isBufferRenderingActive || this.activeExternalOverlay?.isSmoothFrames;
         const smoothed = delayed ? masks : this.smoother.update(masks, capturedAt, eyesHidden);

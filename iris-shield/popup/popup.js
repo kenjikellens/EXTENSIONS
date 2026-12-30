@@ -27,6 +27,9 @@ var ExtensionSettings = class _ExtensionSettings {
       whiskerColor: "#1c1917",
       whiskerOpacity: 0.85,
       whiskerScale: 0.9,
+      whiskerOffsetX: 0,
+      whiskerOffsetY: 0,
+      whiskerAngle: 0,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
       videoRenderDimension: 0,
@@ -78,6 +81,9 @@ var ExtensionSettings = class _ExtensionSettings {
     this.whiskerColor = /^#[0-9a-f]{6}$/i.test(String(state.whiskerColor ?? "")) ? String(state.whiskerColor).toLowerCase() : defaults.whiskerColor;
     this.whiskerOpacity = _ExtensionSettings.clampNumber(state.whiskerOpacity, 0.15, 1, defaults.whiskerOpacity);
     this.whiskerScale = _ExtensionSettings.clampNumber(state.whiskerScale, 0.5, 1.4, defaults.whiskerScale);
+    this.whiskerOffsetX = Math.round(_ExtensionSettings.clampNumber(state.whiskerOffsetX, -30, 30, defaults.whiskerOffsetX));
+    this.whiskerOffsetY = Math.round(_ExtensionSettings.clampNumber(state.whiskerOffsetY, -40, 40, defaults.whiskerOffsetY));
+    this.whiskerAngle = Math.round(_ExtensionSettings.clampNumber(state.whiskerAngle, -45, 45, defaults.whiskerAngle));
     this.maxInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension)) ? Number(state.maxInferenceDimension) : defaults.maxInferenceDimension;
     this.videoInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.videoInferenceDimension)) ? Number(state.videoInferenceDimension) : defaults.videoInferenceDimension;
     this.videoRenderDimension = _ExtensionSettings.VIDEO_RENDER_DIMENSIONS.includes(Number(state.videoRenderDimension)) ? Number(state.videoRenderDimension) : defaults.videoRenderDimension;
@@ -151,6 +157,9 @@ var ExtensionSettings = class _ExtensionSettings {
       this.eyelidMargin.toFixed(2),
       this.whiskerEnabled ? 1 : 0,
       this.whiskerScale.toFixed(2),
+      this.whiskerOffsetX,
+      this.whiskerOffsetY,
+      this.whiskerAngle,
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0
@@ -179,6 +188,9 @@ var ExtensionSettings = class _ExtensionSettings {
       whiskerColor: this.whiskerColor,
       whiskerOpacity: this.whiskerOpacity,
       whiskerScale: this.whiskerScale,
+      whiskerOffsetX: this.whiskerOffsetX,
+      whiskerOffsetY: this.whiskerOffsetY,
+      whiskerAngle: this.whiskerAngle,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
       videoRenderDimension: this.videoRenderDimension,

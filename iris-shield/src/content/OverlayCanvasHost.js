@@ -94,10 +94,19 @@ export class OverlayCanvasHost {
    */
   scheduleRender() {
     if (!this.canvas || this.rafId) return;
-    this.rafId = requestAnimationFrame(() => {
+    this.rafId = requestAnimationFrame(now => {
       this.rafId = 0;
-      this.render();
+      this.paintVideoFrame(now);
     });
+  }
+
+  // The player is already in rAF. Scheduling another rAF here costs a refresh.
+  paintVideoFrame(now) {
+    if (!this.canvas || this.paintedAt === now) return;
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
+    this.paintedAt = now;
+    this.render(now);
   }
 
   /**
@@ -120,7 +129,7 @@ export class OverlayCanvasHost {
    * Clears the overlay canvas and draws black iris circles and optional debug boxes for visible media.
    * Clips drawings strictly inside each media element's viewport bounding rectangle.
    */
-  render() {
+  render(now = performance.now()) {
     if (!this.context || !this.canvas) return;
     this.resizeCanvas();
     const ctx = this.context;
@@ -144,7 +153,6 @@ export class OverlayCanvasHost {
     } = settings;
     const hideMasksForDebug = Boolean(debugOverlay && debugHideMasks);
     const targets = this.activeTargetsProvider();
-    const now = performance.now();
 
     for (const target of targets) {
       if (!target.isVisible || !target.shouldDrawOnOverlayHost()) continue;

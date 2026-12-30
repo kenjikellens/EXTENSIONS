@@ -6,25 +6,6 @@ import { MediaPipeFaceConverter } from './MediaPipeFaceConverter.js';
  */
 export class MediaPipeLandmarkerEngine {
   static MAX_FACES = 12;
-  static hasFilteredWasmLogs = false;
-
-  /**
-   * Routes benign MediaPipe C++ stderr lines prefixed with INFO: or WARNING: away from console.error.
-   * Prevents Chrome's extension manager from flagging normal WASM startup status lines as errors.
-   */
-  static installWasmLogFilter() {
-    if (MediaPipeLandmarkerEngine.hasFilteredWasmLogs || typeof console === 'undefined') return;
-    MediaPipeLandmarkerEngine.hasFilteredWasmLogs = true;
-    const originalError = console.error.bind(console);
-    console.error = (...args) => {
-      const first = typeof args[0] === 'string' ? args[0] : '';
-      if (first.startsWith('INFO:') || first.startsWith('WARNING:')) {
-        return;
-      }
-      originalError(...args);
-    };
-  }
-
   /**
    * Initializes local asset paths and lazy singleton FaceLandmarker instances for image and video modes.
    * Defers WASM/GPU allocation until the first frame inference request arrives.
@@ -92,7 +73,6 @@ export class MediaPipeLandmarkerEngine {
    * Avoids CDN lookups completely to satisfy Manifest V3 CSP and offline execution.
    */
   async createLandmarker(delegate, minConfidence, runningMode = 'IMAGE') {
-    MediaPipeLandmarkerEngine.installWasmLogFilter();
     const fileset = {
       wasmLoaderPath: `${this.baseUrl}vision_wasm_internal.js`,
       wasmBinaryPath: `${this.baseUrl}vision_wasm_internal.wasm`,

@@ -1,3 +1,4 @@
+import { HandSampler } from './HandSampler.js';
 import { MessageProtocol } from '../shared/MessageProtocol.js';
 import { FemaleFaceFilter } from '../shared/FemaleFaceFilter.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
@@ -29,6 +30,7 @@ export class OffscreenAnalyzer {
     eyeVisibility = new EyeVisibility(),
     whiskerVisibility = new WhiskerSkinVisibility(),
   ) {
+    this.handSampler = new HandSampler();
     this.engine = engine;
     this.landmarkerEngine = landmarkerEngine;
     this.decoder = decoder;
@@ -81,6 +83,8 @@ export class OffscreenAnalyzer {
   async analyzeFrame({
     dataUrl,
     mediaId = '',
+    capturedAt,
+    paused,
     fastVideoTracking = true,
     minFemaleConfidence,
     faceDetectorConfidence,
@@ -91,6 +95,9 @@ export class OffscreenAnalyzer {
     eyelidMargin,
     whiskerEnabled = false,
     whiskerScale = 0.90,
+    whiskerOffsetX = 0,
+    whiskerOffsetY = 0,
+    whiskerAngle = 0,
     maxInferenceDimension,
     backend,
     debugOverlay,
@@ -154,10 +161,11 @@ export class OffscreenAnalyzer {
     const filter = new FemaleFaceFilter(minFemaleConfidence, maskMode);
     const matchingFaces = filter.filterFaces(allFaces);
 
+    const handSample = await this.handSampler.sample(canvas, mediaId, capturedAt, paused, matchingFaces.length > 0);
     const rawMasks = matchingFaces.flatMap((face) =>
       IrisMaskGeometry.fromFaceResult(face, width, height, { irisScale, irisRoundness, clipToEyelids, eyelidMargin }),
     );
-    const visibleMasks = this.eyeVisibility.filterOccluded(canvas, rawMasks, width, height);
+    const visibleMasks = this.eyeVisibility.filterOccluded(canvas, rawMasks, width, height, isVideo);
     const masks = visibleMasks.map((geometry) => {
       const appearance = this.lightingSampler.sampleEyeAppearance(canvas, geometry, width, height);
       geometry.ambientLight = appearance.ambientLight;
@@ -176,6 +184,9 @@ export class OffscreenAnalyzer {
           geometry: WhiskerGeometry.fromFaceResult(face, width, height, {
             ambientLight: avgLight,
             whiskerScale,
+            whiskerOffsetX,
+            whiskerOffsetY,
+            whiskerAngle,
           }),
         }))
         .filter((pair) => Boolean(pair.geometry));
@@ -197,6 +208,7 @@ export class OffscreenAnalyzer {
     return {
       masks,
       whiskers,
+      handSample,
       femaleFaceCount: matchingFaces.length,
       debugFaces,
       activeBackend,

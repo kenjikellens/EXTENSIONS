@@ -73,6 +73,7 @@ export class TemporalIrisSmoother {
       const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((mask.scleraRgb[idx] ?? c) - c) * alpha));
       return new IrisMaskGeometry({
         side: mask.side,
+        eyePatch: mask.eyePatch,
         cx: prev.cx + (mask.cx - prev.cx) * alpha,
         cy: prev.cy + (mask.cy - prev.cy) * alpha,
         rx: prev.rx + (mask.rx - prev.rx) * alpha,

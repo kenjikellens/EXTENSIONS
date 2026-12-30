@@ -28,6 +28,7 @@ export class ContentController {
     this.mediaObserver = new MediaObserver({
       analyzeFrame: (dataUrl, options) => this.analyzeFrame(dataUrl, options),
       fetchCrossOriginImage: (imageUrl) => this.fetchCrossOriginImage(imageUrl),
+      paintVideoFrame: now => this.overlayHost.paintVideoFrame(now),
       onMasksUpdated: (syncStats, repaint) => this.handleMasksUpdated(syncStats, repaint),
       getSettings: () => this.settings,
     });
@@ -138,7 +139,7 @@ export class ContentController {
    * Sends a captured frame data URL plus tuning options to the offscreen analyzer.
    * Ensures offscreen readiness, retries once if the offscreen document restarted, and records diagnostics.
    */
-  async analyzeFrame(dataUrl, { mediaId = '', maxInferenceDimension } = {}) {
+  async analyzeFrame(dataUrl, { mediaId = '', maxInferenceDimension, capturedAt, paused } = {}) {
     if (typeof chrome !== 'undefined' && chrome.runtime && !chrome.runtime.id) {
       this.mediaObserver.stop();
       this.overlayHost.unmount();
@@ -155,6 +156,8 @@ export class ContentController {
       {
         dataUrl,
         mediaId,
+        capturedAt,
+        paused,
         fastVideoTracking: this.settings.fastVideoTracking,
         minFemaleConfidence: this.settings.minFemaleConfidence,
         faceDetectorConfidence: this.settings.faceDetectorConfidence,
@@ -165,6 +168,9 @@ export class ContentController {
         eyelidMargin: this.settings.eyelidMargin,
         whiskerEnabled: this.settings.whiskerEnabled,
         whiskerScale: this.settings.whiskerScale,
+        whiskerOffsetX: this.settings.whiskerOffsetX,
+        whiskerOffsetY: this.settings.whiskerOffsetY,
+        whiskerAngle: this.settings.whiskerAngle,
         maxInferenceDimension: maxInferenceDimension ?? this.settings.maxInferenceDimension,
         backend: this.settings.backend,
         debugOverlay: this.settings.debugOverlay,
@@ -206,6 +212,7 @@ export class ContentController {
     return {
       masks,
       whiskers,
+      handSample: response.handSample,
       femaleFaceCount: Number(response.femaleFaceCount ?? 0),
       debugFaces: Array.isArray(response.debugFaces) ? response.debugFaces : [],
       superseded: false,

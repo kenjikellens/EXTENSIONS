@@ -1,3 +1,4 @@
+import { HandOcclusion } from './HandOcclusion.js';
 import { matchEyes } from './matchEyes.js';
 import { EyeVisibility } from './EyeVisibility.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
@@ -24,6 +25,8 @@ export class SyncedVideoBuffer {
     this.video = videoElement;
     this.frames = [];
     this.analyzedHistory = [];
+    this.handHistory = [];
+    this.handCache = null;
     this.canvas = null;
     this.context = null;
     this.resizeObserver = null;
@@ -84,6 +87,41 @@ export class SyncedVideoBuffer {
     }
   }
 
+  attachHands(sample) {
+    if (!sample || !Number.isFinite(sample.capturedAt) || !Array.isArray(sample.hands)) return;
+    if (sample.capturedAt <= (this.handHistory.at(-1)?.capturedAt ?? -Infinity)) return;
+    const valid = sample.hands.filter(hand => hand.length === 21
+      && hand.every(point => Number.isFinite(point[0]) && Number.isFinite(point[1])));
+    this.handHistory.push({ capturedAt: sample.capturedAt, hands: valid });
+    if (this.handHistory.length > 32) this.handHistory.shift();
+    this.handCache = null;
+  }
+
+  handsAt(time) {
+    if (!this.handHistory.length) return null;
+    if (this.handCache?.time === time) return this.handCache.value;
+    let a, b;
+    for (let i = this.handHistory.length - 1; i >= 0; i--) {
+      const sample = this.handHistory[i];
+      if (sample.capturedAt <= time) {
+        a = sample;
+        break;
+      }
+      b = sample;
+    }
+    const age = a ? time - a.capturedAt : Infinity;
+    const ahead = b ? b.capturedAt - time : Infinity;
+    let hands;
+    if (age + ahead <= 220) hands = HandOcclusion.interpolate(a.hands, b.hands, age / (age + ahead));
+    else if (age <= 155) hands = a.hands;
+    else if (ahead <= 65) hands = b.hands;
+    const value = hands?.length
+      ? new HandOcclusion(hands, this.video?.videoWidth || 1, this.video?.videoHeight || 1)
+      : null;
+    this.handCache = { time, value };
+    return value;
+  }
+
   /**
    * Records a completed AI inference sample in chronological history for per-frame interpolation.
    * Trims old history entries beyond MAX_HISTORY_SAMPLES to keep memory constant.
@@ -122,7 +160,9 @@ export class SyncedVideoBuffer {
         if (delta >= 0.45 || Math.abs(a.rx - b.rx) > eye.rx * 0.45) return eye;
         const trend = this.blendEye(a, b, t);
         const weight = 0.52 * (1 - (delta / 0.45) ** 2);
-        return this.blendEye(eye, trend, weight);
+        const filtered = this.blendEye(eye, trend, weight);
+        filtered.eyePatch = eye.eyePatch;
+        return filtered;
       });
     }
     if (prev.whiskers.length && middle.whiskers.length && right.whiskers.length) {
@@ -204,7 +244,8 @@ export class SyncedVideoBuffer {
       this.hideCanvas();
       return false;
     }
-    if (this.isVisibleOnScreen && entry === this.lastPainted) {
+    const latestHand = this.handHistory.at(-1)?.hands.length ? this.handHistory.at(-1) : null;
+    if (this.isVisibleOnScreen && entry === this.lastPainted && entry.handSample === latestHand) {
       // Later samples only refine their immediate predecessor. A completed
       // bracket can be reused across refreshes without another GPU readback.
       if (entry.analysis === latest || entry.settled) return true;
@@ -220,12 +261,13 @@ export class SyncedVideoBuffer {
         entry.visibilitySample = latest;
         entry.visibleMasks = this.visibility.filter(entry.handle, masks, entry.width, entry.height);
       }
-      const visible = entry.visibleMasks;
+      const hand = this.handsAt(entry.capturedAt);
+      const visible = hand ? hand.filterEyes(entry.visibleMasks) : entry.visibleMasks;
       this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade, irisStyle, irisHeartColor });
       if (whiskerEnabled && whiskers.length > 0) {
         WhiskerRenderer.drawWhiskers(
           this.context,
-          whiskers,
+          hand ? hand.filterWhiskers(whiskers) : whiskers,
           { x: 0, y: 0, width: targetW, height: targetH },
           { whiskerColor, whiskerOpacity },
         );
@@ -243,6 +285,7 @@ export class SyncedVideoBuffer {
       });
     }
 
+    entry.handSample = latestHand;
     entry.analysis = latest;
     entry.settled = this.analyzedHistory.at(-2)?.capturedAt >= entry.capturedAt
       && (masks.length > 0 || whiskers.length > 0);
@@ -285,7 +328,8 @@ export class SyncedVideoBuffer {
 
     let before = beforeIdx >= 0 ? history[beforeIdx] : null;
     let after = afterIdx >= 0 ? history[afterIdx] : null;
-    const isEmpty = (sample) => !sample.eyesHidden && !sample.masks.length && !(sample.whiskers?.length);
+    const isEmpty = sample => !sample.eyesHidden && !sample.masks.length && !sample.whiskers?.length
+      && !this.handsAt(sample.capturedAt);
 
     if (before && isEmpty(before) && after && isEmpty(after)) {
       const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
@@ -334,7 +378,7 @@ export class SyncedVideoBuffer {
     for (let i = startIdx; i >= 0 && i < this.analyzedHistory.length; i += step) {
       const candidate = this.analyzedHistory[i];
       if (Math.abs(timestamp - candidate.capturedAt) > maxDeltaMs) break;
-      if (candidate.eyesHidden) break;
+      if (candidate.eyesHidden || (!candidate.masks.length && this.handsAt(candidate.capturedAt))) break;
       if (candidate.masks.length > 0 || (candidate.whiskers?.length ?? 0) > 0) return candidate;
     }
     return null;
@@ -383,6 +427,7 @@ export class SyncedVideoBuffer {
     const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((next.scleraRgb[idx] ?? c) - c) * t));
     return new IrisMaskGeometry({
       side: prev.side ?? next.side,
+      eyePatch: t < 0.5 ? prev.eyePatch : next.eyePatch,
       cx: prev.cx + (next.cx - prev.cx) * t,
       cy: prev.cy + (next.cy - prev.cy) * t,
       rx: prev.rx + (next.rx - prev.rx) * t,
@@ -519,6 +564,8 @@ export class SyncedVideoBuffer {
   flush() {
     this.flushFramesOnly();
     this.analyzedHistory = [];
+    this.handHistory = [];
+    this.handCache = null;
   }
 
   /**

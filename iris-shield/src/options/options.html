@@ -73,6 +73,29 @@
 
         <div class="field">
           <div class="field-header">
+            <label class="field-label" for="iris-style">Contactlens-stijl</label>
+          </div>
+          <select id="iris-style" class="select-input">
+            <option value="black">Zwart (contactlens)</option>
+            <option value="sclera">Oogwit (witte sclera-kleur)</option>
+            <option value="black-heart">Zwart met gekleurd hartje</option>
+          </select>
+          <p class="field-hint">Kies zwarte contactlenzen, een witte sclera-kleur of zwart met een hartje in het midden.</p>
+        </div>
+
+        <div id="iris-heart-color-field" class="field" hidden>
+          <div class="field-header">
+            <label class="field-label" for="iris-heart-color">Hartje-kleur</label>
+            <output id="iris-heart-color-out" class="field-value" for="iris-heart-color">#ff4d8d</output>
+          </div>
+          <div class="color-row">
+            <input id="iris-heart-color" class="color-input" type="color" value="#ff4d8d">
+            <p class="field-hint">Kleur van het hartje in de zwarte contactlens.</p>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
             <label class="field-label" for="iris-scale">Irisgrootte schaal</label>
             <output id="iris-scale-out" class="field-value" for="iris-scale">1.15x</output>
           </div>
@@ -95,16 +118,16 @@
             <output id="iris-edge-fade-out" class="field-value" for="iris-edge-fade">35%</output>
           </div>
           <input id="iris-edge-fade" class="range-input" type="range" min="0" max="80" step="5">
-          <p class="field-hint">Laat de buitenrand van het zwart vloeiend transparant overvloeien in het oogwit.</p>
+          <p class="field-hint">Laat zowel de irisrand als de wimper- en hoekovergangen zacht transparant uitfaden.</p>
         </div>
 
         <div class="field">
           <div class="field-header">
             <label class="field-label" for="eyelid-margin">Ooglid-opening marge (geslotenheid)</label>
-            <output id="eyelid-margin-out" class="field-value" for="eyelid-margin">0%</output>
+            <output id="eyelid-margin-out" class="field-value" for="eyelid-margin">+4%</output>
           </div>
           <input id="eyelid-margin" class="range-input" type="range" min="-10" max="25" step="1">
-          <p class="field-hint">Regelt los van de ronding hoe strak het ooglid de lens afsnijdt (0% blijft netjes onder het ooglid).</p>
+          <p class="field-hint">Regelt los van de ronding waar de vervagende wimperrand begint (+4% geeft zachte overgang).</p>
         </div>
 
         <div class="field">

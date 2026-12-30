@@ -12,6 +12,7 @@ function createMockCanvasContext() {
   const rotations = [];
   let clips = 0;
   let quadCurves = 0;
+  let bezierCurves = 0;
 
   return {
     gradients,
@@ -21,6 +22,8 @@ function createMockCanvasContext() {
     getClipCount: () => clips,
     /** Returns the number of curved eyelid Bezier segments drawn. */
     getQuadCurveCount: () => quadCurves,
+    /** Returns the number of cubic Bezier segments drawn for custom lens icons. */
+    getBezierCurveCount: () => bezierCurves,
     globalAlpha: 1,
     fillStyle: null,
     save() {},
@@ -37,6 +40,10 @@ function createMockCanvasContext() {
     /** Counts quadratic Bezier curves used for smooth eyelid contours. */
     quadraticCurveTo() {
       quadCurves += 1;
+    },
+    /** Counts cubic Bezier curves used by custom lens heart shapes. */
+    bezierCurveTo() {
+      bezierCurves += 1;
     },
     closePath() {},
     /** Records clip invocations. */
@@ -105,4 +112,70 @@ test('IrisEyeRenderer draws soft black contact-lens gradient and corneal highlig
   });
   IrisEyeRenderer.drawIrisMasks(tiltedCtx, [tiltedMask], { x: 0, y: 0, width: 400, height: 300 }, 1);
   assert.deepEqual(tiltedCtx.rotations, [0.55]);
+
+  const drawCalls = [];
+  const scratchCtx = {
+    ...createMockCanvasContext(),
+    globalCompositeOperation: 'source-over',
+    filter: 'none',
+    setTransform() {},
+    clearRect() {},
+  };
+  const origDoc = globalThis.document;
+  globalThis.document = {
+    /** Provides a mock offscreen canvas supporting feathered destination-in compositing checks. */
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      /** Returns the instrumented mock scratch context. */
+      getContext: () => scratchCtx,
+    }),
+  };
+  IrisEyeRenderer.scratchCanvas = null;
+  IrisEyeRenderer.scratchContext = null;
+
+  try {
+    const destCtx = {
+      ...createMockCanvasContext(),
+      getTransform: () => ({ a: 2, b: 0 }),
+      /** Records composited scratch canvas draws onto the destination canvas. */
+      drawImage(_img, _sx, _sy, sw, sh, _dx, _dy, dw, dh) {
+        drawCalls.push({ sw, sh, dw, dh });
+      },
+    };
+    IrisEyeRenderer.drawIrisMasks(destCtx, [mask], { x: 0, y: 0, width: 400, height: 300 }, { maskOpacity: 1, borderFade: 0.4 });
+    assert.equal(drawCalls.length, 1);
+    assert.equal(drawCalls[0].sw, drawCalls[0].dw * 2);
+    assert.ok(scratchCtx.filter.startsWith('blur('));
+
+    const scleraMask = new IrisMaskGeometry({
+      cx: 0.5,
+      cy: 0.5,
+      rx: 0.05,
+      ry: 0.05,
+      scleraRgb: [215, 205, 195],
+    });
+    const scleraCtx = createMockCanvasContext();
+    IrisEyeRenderer.drawIrisMasks(
+      scleraCtx,
+      [scleraMask],
+      { x: 0, y: 0, width: 400, height: 300 },
+      { irisStyle: 'sclera' },
+    );
+    assert.ok(scleraCtx.gradients.flat().some((stop) => stop.color.includes('215, 205, 195')));
+
+    const heartCtx = createMockCanvasContext();
+    IrisEyeRenderer.drawIrisMasks(
+      heartCtx,
+      [scleraMask],
+      { x: 0, y: 0, width: 400, height: 300 },
+      { irisStyle: 'black-heart', irisHeartColor: '#ff3366' },
+    );
+    assert.equal(heartCtx.getBezierCurveCount(), 2);
+    assert.ok(heartCtx.fills.includes('#ff3366'));
+  } finally {
+    IrisEyeRenderer.scratchCanvas = null;
+    IrisEyeRenderer.scratchContext = null;
+    globalThis.document = origDoc;
+  }
 });

@@ -150,19 +150,25 @@ export class ExtensionBuilder {
   }
 
   /**
-   * Copies only the four required Human model pairs (blazeface, facemesh, iris, faceres) into models/.
-   * Excludes unused pose, hand, and object models to keep the extension compact and offline-ready.
+   * Copies required Human and MediaPipe WASM/model files into models/ for offline execution.
+   * Ensures both FaceLandmarker v2 assets and fallback/gender weights exist in the bundle.
    */
   async copyRequiredModels() {
     const sourceModelsDir = path.join(this.projectRoot, 'node_modules/@vladmandic/human/models');
     const targetModelsDir = path.join(this.distDir, 'models');
     await fs.mkdir(targetModelsDir, { recursive: true });
 
-    await Promise.all(
-      ExtensionBuilder.REQUIRED_MODELS.map((filename) =>
+    const mediapipeSource = path.join(this.projectRoot, 'node_modules/@mediapipe/tasks-vision/wasm');
+    const mediapipeTarget = path.join(targetModelsDir, 'mediapipe');
+    await fs.mkdir(mediapipeTarget, { recursive: true });
+
+    await Promise.all([
+      ...ExtensionBuilder.REQUIRED_MODELS.map((filename) =>
         fs.copyFile(path.join(sourceModelsDir, filename), path.join(targetModelsDir, filename)),
       ),
-    );
+      fs.copyFile(path.join(mediapipeSource, 'vision_wasm_internal.js'), path.join(mediapipeTarget, 'vision_wasm_internal.js')),
+      fs.copyFile(path.join(mediapipeSource, 'vision_wasm_internal.wasm'), path.join(mediapipeTarget, 'vision_wasm_internal.wasm')),
+    ]);
   }
 
   /**

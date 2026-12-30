@@ -43,6 +43,8 @@ test('ExtensionSettings respects global toggle, clamps tuning fields, and comput
   assert.notEqual(settings.getAnalysisFingerprint(), fp1);
 
   const debugCfg = new ExtensionSettings({
+    irisStyle: 'black-heart',
+    irisHeartColor: '#12AB89',
     irisRoundness: 0.9,
     irisEdgeFade: 0.5,
     eyelidMargin: -0.05,
@@ -53,6 +55,11 @@ test('ExtensionSettings respects global toggle, clamps tuning fields, and comput
     debugShowIrises: true,
     debugHideMasks: true,
   });
+  assert.equal(debugCfg.irisStyle, 'black-heart');
+  assert.equal(debugCfg.irisHeartColor, '#12ab89');
+  assert.equal(new ExtensionSettings({ irisStyle: 'invalid', irisHeartColor: 'red' }).irisStyle, 'black');
+  assert.equal(new ExtensionSettings({ irisHeartColor: 'red' }).irisHeartColor, '#ff4d8d');
+  assert.equal(new ExtensionSettings({ irisStyle: 'sclera' }).irisStyle, 'sclera');
   assert.equal(debugCfg.irisRoundness, 0.9);
   assert.equal(debugCfg.irisEdgeFade, 0.5);
   assert.equal(debugCfg.eyelidMargin, -0.05);

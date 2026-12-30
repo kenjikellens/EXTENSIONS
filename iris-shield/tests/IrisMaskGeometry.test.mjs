@@ -88,4 +88,19 @@ test('IrisMaskGeometry skips shut eyes, hugs half-closed lids, tilts on roll, an
   const profileMasks = IrisMaskGeometry.fromFaceResult(profileFace, 200, 200);
   assert.equal(profileMasks.length, 1);
   assert.ok(profileMasks[0].rx < profileMasks[0].ry);
+
+  const blinkingFace = {
+    eyeBlink: { left: 0.75, right: 0.1 },
+    annotations: {
+      leftEyeIris: [[100, 100], [94, 100], [100, 94], [106, 100], [100, 106]],
+      leftEyeUpper0: [[85, 95], [100, 90], [115, 95]],
+      leftEyeLower0: [[85, 105], [100, 110], [115, 105]],
+      rightEyeIris: [[160, 100], [154, 100], [160, 94], [166, 100], [160, 106]],
+      rightEyeUpper0: [[145, 95], [160, 90], [175, 95]],
+      rightEyeLower0: [[145, 105], [160, 110], [175, 105]],
+    },
+  };
+  const blinkResult = IrisMaskGeometry.fromFaceResult(blinkingFace, 200, 200);
+  assert.equal(blinkResult.length, 1);
+  assert.equal(blinkResult[0].cx, 160 / 200);
 });

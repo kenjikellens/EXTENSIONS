@@ -15,11 +15,13 @@ var ExtensionSettings = class _ExtensionSettings {
       maskMode: "female",
       minFemaleConfidence: _ExtensionSettings.DEFAULT_MIN_FEMALE_CONFIDENCE,
       faceDetectorConfidence: 0.25,
-      irisScale: 1.15,
+      irisStyle: "black",
+      irisHeartColor: "#ff4d8d",
+      irisScale: 1.08,
       irisRoundness: 1,
       irisEdgeFade: 0.35,
       clipToEyelids: true,
-      eyelidMargin: 0,
+      eyelidMargin: 0.04,
       maskOpacity: 1,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
@@ -60,6 +62,8 @@ var ExtensionSettings = class _ExtensionSettings {
     this.maskMode = state.maskMode === "all" ? "all" : "female";
     this.minFemaleConfidence = _ExtensionSettings.clampNumber(state.minFemaleConfidence, 0.05, 0.95, defaults.minFemaleConfidence);
     this.faceDetectorConfidence = _ExtensionSettings.clampNumber(state.faceDetectorConfidence, 0.1, 0.9, defaults.faceDetectorConfidence);
+    this.irisStyle = ["black", "sclera", "black-heart"].includes(state.irisStyle) ? state.irisStyle : defaults.irisStyle;
+    this.irisHeartColor = /^#[0-9a-f]{6}$/i.test(String(state.irisHeartColor ?? "")) ? String(state.irisHeartColor).toLowerCase() : defaults.irisHeartColor;
     this.irisScale = _ExtensionSettings.clampNumber(state.irisScale, 0.6, 2.2, defaults.irisScale);
     this.irisRoundness = _ExtensionSettings.clampNumber(state.irisRoundness, 0.5, 1, defaults.irisRoundness);
     this.irisEdgeFade = _ExtensionSettings.clampNumber(state.irisEdgeFade, 0, 0.8, defaults.irisEdgeFade);
@@ -153,6 +157,8 @@ var ExtensionSettings = class _ExtensionSettings {
       maskMode: this.maskMode,
       minFemaleConfidence: this.minFemaleConfidence,
       faceDetectorConfidence: this.faceDetectorConfidence,
+      irisStyle: this.irisStyle,
+      irisHeartColor: this.irisHeartColor,
       irisScale: this.irisScale,
       irisRoundness: this.irisRoundness,
       irisEdgeFade: this.irisEdgeFade,

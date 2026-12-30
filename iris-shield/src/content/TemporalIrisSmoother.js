@@ -64,6 +64,7 @@ export class TemporalIrisSmoother {
           ])
         : mask.eyelidPolygon;
 
+      const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((mask.scleraRgb[idx] ?? c) - c) * alpha));
       return new IrisMaskGeometry({
         cx: prev.cx + (mask.cx - prev.cx) * alpha,
         cy: prev.cy + (mask.cy - prev.cy) * alpha,
@@ -71,6 +72,7 @@ export class TemporalIrisSmoother {
         ry: prev.ry + (mask.ry - prev.ry) * alpha,
         rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, mask.rotationRad, alpha),
         ambientLight: prev.ambientLight + (mask.ambientLight - prev.ambientLight) * alpha,
+        scleraRgb,
         eyelidPolygon,
       });
     });

@@ -11,7 +11,7 @@ export class SyncedVideoBuffer {
   static MAX_BUFFER_FRAMES = 44;
   static MAX_HISTORY_SAMPLES = 120;
   static MAX_INTERPOLATION_LINK = 0.22;
-  static MAX_CARRY_FORWARD_MS = 125;
+  static MAX_CARRY_FORWARD_MS = 180;
   static MAX_FRAME_AGE_MS = 200;
 
   /**
@@ -103,6 +103,8 @@ export class SyncedVideoBuffer {
   renderDelayedFrame(now, delayMs, {
     maskOpacity = 1,
     borderFade = 0.35,
+    irisStyle = 'black',
+    irisHeartColor = '#ff4d8d',
     debugOverlay = false,
     debugShowBoxes = true,
     debugShowFaceMesh = true,
@@ -144,7 +146,7 @@ export class SyncedVideoBuffer {
         entry.visibleMasks = this.visibility.filter(entry.handle, masks, entry.width, entry.height);
       }
       const visible = entry.visibleMasks;
-      this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade });
+      this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade, irisStyle, irisHeartColor });
     }
     if (debugOverlay && debugFaces.length > 0) {
       DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
@@ -258,6 +260,7 @@ export class SyncedVideoBuffer {
           ])
         : (t < 0.5 ? prev.eyelidPolygon : next.eyelidPolygon);
 
+      const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((next.scleraRgb[idx] ?? c) - c) * t));
       interpolated.push(new IrisMaskGeometry({
         cx: prev.cx + (next.cx - prev.cx) * t,
         cy: prev.cy + (next.cy - prev.cy) * t,
@@ -265,6 +268,7 @@ export class SyncedVideoBuffer {
         ry: prev.ry + (next.ry - prev.ry) * t,
         rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
         ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t,
+        scleraRgb,
         eyelidPolygon,
       }));
     }

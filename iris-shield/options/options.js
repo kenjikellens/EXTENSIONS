@@ -15,11 +15,13 @@ var ExtensionSettings = class _ExtensionSettings {
       maskMode: "female",
       minFemaleConfidence: _ExtensionSettings.DEFAULT_MIN_FEMALE_CONFIDENCE,
       faceDetectorConfidence: 0.25,
-      irisScale: 1.15,
+      irisStyle: "black",
+      irisHeartColor: "#ff4d8d",
+      irisScale: 1.08,
       irisRoundness: 1,
       irisEdgeFade: 0.35,
       clipToEyelids: true,
-      eyelidMargin: 0,
+      eyelidMargin: 0.04,
       maskOpacity: 1,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
@@ -60,6 +62,8 @@ var ExtensionSettings = class _ExtensionSettings {
     this.maskMode = state.maskMode === "all" ? "all" : "female";
     this.minFemaleConfidence = _ExtensionSettings.clampNumber(state.minFemaleConfidence, 0.05, 0.95, defaults.minFemaleConfidence);
     this.faceDetectorConfidence = _ExtensionSettings.clampNumber(state.faceDetectorConfidence, 0.1, 0.9, defaults.faceDetectorConfidence);
+    this.irisStyle = ["black", "sclera", "black-heart"].includes(state.irisStyle) ? state.irisStyle : defaults.irisStyle;
+    this.irisHeartColor = /^#[0-9a-f]{6}$/i.test(String(state.irisHeartColor ?? "")) ? String(state.irisHeartColor).toLowerCase() : defaults.irisHeartColor;
     this.irisScale = _ExtensionSettings.clampNumber(state.irisScale, 0.6, 2.2, defaults.irisScale);
     this.irisRoundness = _ExtensionSettings.clampNumber(state.irisRoundness, 0.5, 1, defaults.irisRoundness);
     this.irisEdgeFade = _ExtensionSettings.clampNumber(state.irisEdgeFade, 0, 0.8, defaults.irisEdgeFade);
@@ -153,6 +157,8 @@ var ExtensionSettings = class _ExtensionSettings {
       maskMode: this.maskMode,
       minFemaleConfidence: this.minFemaleConfidence,
       faceDetectorConfidence: this.faceDetectorConfidence,
+      irisStyle: this.irisStyle,
+      irisHeartColor: this.irisHeartColor,
       irisScale: this.irisScale,
       irisRoundness: this.irisRoundness,
       irisEdgeFade: this.irisEdgeFade,
@@ -227,6 +233,10 @@ var OptionsController = class {
       detectorConfidence: document.getElementById("detector-confidence"),
       detectorConfidenceOut: document.getElementById("detector-confidence-out"),
       inferenceDimension: document.getElementById("inference-dimension"),
+      irisStyle: document.getElementById("iris-style"),
+      irisHeartColorField: document.getElementById("iris-heart-color-field"),
+      irisHeartColor: document.getElementById("iris-heart-color"),
+      irisHeartColorOut: document.getElementById("iris-heart-color-out"),
       irisScale: document.getElementById("iris-scale"),
       irisScaleOut: document.getElementById("iris-scale-out"),
       irisRoundness: document.getElementById("iris-roundness"),
@@ -315,6 +325,8 @@ var OptionsController = class {
       this.elements.femaleConfidence,
       this.elements.detectorConfidence,
       this.elements.inferenceDimension,
+      this.elements.irisStyle,
+      this.elements.irisHeartColor,
       this.elements.irisScale,
       this.elements.irisRoundness,
       this.elements.irisEdgeFade,
@@ -368,6 +380,8 @@ var OptionsController = class {
       minFemaleConfidence: Number(this.elements.femaleConfidence.value) / 100,
       faceDetectorConfidence: Number(this.elements.detectorConfidence.value) / 100,
       maxInferenceDimension: Number(this.elements.inferenceDimension.value),
+      irisStyle: this.elements.irisStyle.value,
+      irisHeartColor: this.elements.irisHeartColor.value,
       irisScale: Number(this.elements.irisScale.value),
       irisRoundness: Number(this.elements.irisRoundness.value) / 100,
       irisEdgeFade: Number(this.elements.irisEdgeFade.value) / 100,
@@ -400,6 +414,8 @@ var OptionsController = class {
     this.elements.femaleConfidence.value = String(Math.round(this.settings.minFemaleConfidence * 100));
     this.elements.detectorConfidence.value = String(Math.round(this.settings.faceDetectorConfidence * 100));
     this.elements.inferenceDimension.value = String(this.settings.maxInferenceDimension);
+    this.elements.irisStyle.value = this.settings.irisStyle;
+    this.elements.irisHeartColor.value = this.settings.irisHeartColor;
     this.elements.irisScale.value = this.settings.irisScale.toFixed(2);
     this.elements.irisRoundness.value = String(Math.round(this.settings.irisRoundness * 100));
     this.elements.irisEdgeFade.value = String(Math.round(this.settings.irisEdgeFade * 100));
@@ -444,6 +460,8 @@ var OptionsController = class {
     const marginPct = Math.round(this.settings.eyelidMargin * 100);
     this.elements.femaleConfidenceOut.textContent = `${Math.round(this.settings.minFemaleConfidence * 100)}%`;
     this.elements.detectorConfidenceOut.textContent = `${Math.round(this.settings.faceDetectorConfidence * 100)}%`;
+    this.elements.irisHeartColorField.hidden = this.settings.irisStyle !== "black-heart";
+    this.elements.irisHeartColorOut.textContent = this.settings.irisHeartColor.toUpperCase();
     this.elements.irisScaleOut.textContent = `${this.settings.irisScale.toFixed(2)}x`;
     this.elements.irisRoundnessOut.textContent = `${Math.round(this.settings.irisRoundness * 100)}%`;
     this.elements.irisEdgeFadeOut.textContent = `${Math.round(this.settings.irisEdgeFade * 100)}%`;

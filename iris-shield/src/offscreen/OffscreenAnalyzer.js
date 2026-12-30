@@ -3,28 +3,35 @@ import { FemaleFaceFilter } from '../shared/FemaleFaceFilter.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
 import { FaceDebugSnapshot } from '../shared/FaceDebugSnapshot.js';
 import { HumanInferenceEngine } from './HumanInferenceEngine.js';
+import { MediaPipeLandmarkerEngine } from './MediaPipeLandmarkerEngine.js';
 import { ImageFrameDecoder } from './ImageFrameDecoder.js';
 import { VideoGenderTracker } from './VideoGenderTracker.js';
 import { EyeLightingSampler } from './EyeLightingSampler.js';
+import { EyeVisibility } from '../content/EyeVisibility.js';
 
 /**
- * Handles offscreen inference requests, serializing WebGL calls and returning normalized iris masks.
+ * Handles offscreen inference requests using MediaPipe FaceLandmarker v2 with Human gender and fallback.
  */
 export class OffscreenAnalyzer {
   /**
-   * Initializes the analyzer with inference engine, decoder, gender tracker, lighting sampler, and queue.
-   * Serializing requests prevents concurrent WebGL tensor allocation spikes across tabs.
+   * Initializes the analyzer with MediaPipe landmarker, Human fallback/gender engine, decoder, and occlusion filter.
+   * Serializing requests prevents concurrent GPU tensor allocation spikes across tabs.
    */
   constructor(
     engine = new HumanInferenceEngine(),
     decoder = new ImageFrameDecoder(),
     genderTracker = new VideoGenderTracker(),
     lightingSampler = new EyeLightingSampler(),
+    landmarkerEngine = new MediaPipeLandmarkerEngine(),
+    eyeVisibility = new EyeVisibility(),
   ) {
     this.engine = engine;
+    this.landmarkerEngine = landmarkerEngine;
     this.decoder = decoder;
     this.genderTracker = genderTracker;
     this.lightingSampler = lightingSampler;
+    this.eyeVisibility = eyeVisibility;
+    this.mediaPipeUnavailable = false;
     this.queue = Promise.resolve();
     this.lastStatusReportAt = 0;
   }
@@ -97,12 +104,30 @@ export class OffscreenAnalyzer {
     const isVideo = Boolean(mediaId);
     const needGenderModel = maskMode === 'female' && (!isVideo || !fastVideoTracking || this.genderTracker.needsGenderRefresh(mediaId));
 
-    let detection = await this.engine.detect(canvas, {
-      backend,
-      faceDetectorConfidence,
-      enableGender: needGenderModel,
-    });
-    let allFaces = Array.isArray(detection?.face) ? detection.face : [];
+    let allFaces;
+    let activeBackend = this.engine.activeBackend;
+    if (!this.mediaPipeUnavailable) {
+      try {
+        allFaces = await this.landmarkerEngine.detectFaces(canvas, { backend, faceDetectorConfidence, mediaId });
+        activeBackend = this.landmarkerEngine.activeBackend;
+        if (needGenderModel && allFaces.length > 0) {
+          await this.engine.classifyFacesGender(canvas, allFaces, backend);
+        }
+      } catch {
+        this.mediaPipeUnavailable = true;
+        allFaces = null;
+      }
+    }
+
+    if (!allFaces) {
+      const detection = await this.engine.detect(canvas, {
+        backend,
+        faceDetectorConfidence,
+        enableGender: needGenderModel,
+      });
+      allFaces = Array.isArray(detection?.face) ? detection.face : [];
+      activeBackend = this.engine.activeBackend;
+    }
 
     if (maskMode === 'female' && isVideo) {
       if (needGenderModel) {
@@ -111,12 +136,16 @@ export class OffscreenAnalyzer {
         const applied = this.genderTracker.applyCachedGenders(mediaId, allFaces, width, height);
         allFaces = applied.faces;
         if (applied.hasUnmatchedFace) {
-          detection = await this.engine.detect(canvas, {
-            backend,
-            faceDetectorConfidence,
-            enableGender: true,
-          });
-          allFaces = Array.isArray(detection?.face) ? detection.face : [];
+          if (!this.mediaPipeUnavailable) {
+            await this.engine.classifyFacesGender(canvas, allFaces, backend);
+          } else {
+            const detection = await this.engine.detect(canvas, {
+              backend,
+              faceDetectorConfidence,
+              enableGender: true,
+            });
+            allFaces = Array.isArray(detection?.face) ? detection.face : [];
+          }
           allFaces = this.genderTracker.recordFreshFaces(mediaId, allFaces, width, height);
         }
       }
@@ -126,21 +155,23 @@ export class OffscreenAnalyzer {
     const filter = new FemaleFaceFilter(minFemaleConfidence, maskMode);
     const matchingFaces = filter.filterFaces(allFaces);
 
-    const masks = matchingFaces
-      .flatMap((face) =>
-        IrisMaskGeometry.fromFaceResult(face, width, height, { irisScale, irisRoundness, clipToEyelids, eyelidMargin }),
-      )
-      .map((geometry) => {
-        geometry.ambientLight = this.lightingSampler.sampleAroundMask(canvas, geometry, width, height);
-        return geometry.toPlainObject();
-      });
+    const rawMasks = matchingFaces.flatMap((face) =>
+      IrisMaskGeometry.fromFaceResult(face, width, height, { irisScale, irisRoundness, clipToEyelids, eyelidMargin }),
+    );
+    const visibleMasks = this.eyeVisibility.filterOccluded(canvas, rawMasks, width, height);
+    const masks = visibleMasks.map((geometry) => {
+      const appearance = this.lightingSampler.sampleEyeAppearance(canvas, geometry, width, height);
+      geometry.ambientLight = appearance.ambientLight;
+      geometry.scleraRgb = appearance.scleraRgb;
+      return geometry.toPlainObject();
+    });
 
     const debugFaces = debugOverlay
       ? allFaces.map((face) => this.buildDebugFaceRecord(face, width, height, filter.isTargetFace(face)))
       : [];
 
     await this.reportStatus({
-      activeBackend: this.engine.activeBackend,
+      activeBackend,
       inferenceMs,
       lastError: '',
     });
@@ -149,7 +180,7 @@ export class OffscreenAnalyzer {
       masks,
       femaleFaceCount: matchingFaces.length,
       debugFaces,
-      activeBackend: this.engine.activeBackend,
+      activeBackend,
       inferenceMs,
     };
   }

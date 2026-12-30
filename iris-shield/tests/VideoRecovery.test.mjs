@@ -58,6 +58,11 @@ test('occlusion is checked independently for each eye and clears immediately', (
   assert.equal(EyeVisibility.hasEyeContrast(pixels, 18, 9), true);
   pupil(4);
   assert.equal(EyeVisibility.hasEyeContrast(pixels, 18, 0), true);
+
+  const skinHandPixels = new Uint8ClampedArray(9 * 5 * 4).fill(255);
+  for (let p = 0; p < 45; p++) skinHandPixels.fill(180, p * 4, p * 4 + 3);
+  skinHandPixels.fill(195, 22 * 4, 22 * 4 + 3);
+  assert.equal(EyeVisibility.hasEyeContrast(skinHandPixels, 9, 0), false);
 });
 
 test('blocked audio and a skipped render do not disable video delay', t => {
@@ -123,4 +128,19 @@ test('a dark pupil shifts the iris within the original eyelid, a shadow edge doe
   assert.equal(aligned.eyelidPolygon, mask.eyelidPolygon);
   for (let p = 8; p < 45; p += 9) pixels.fill(30, p * 4, p * 4 + 3);
   assert.equal(EyeVisibility.alignPupil(mask, pixels, 9, 0, 300, 150), mask);
+});
+
+test('EyeVisibility filter drops occluded masks while preserving unshifted landmark centers', () => {
+  const vis = new EyeVisibility();
+  vis.sampleEyePatches = () => {
+    const pixels = new Uint8ClampedArray(18 * 5 * 4).fill(255);
+    for (let y = 1; y <= 3; y++) {
+      for (let x = 3; x <= 5; x++) pixels.fill(25, (y * 18 + x) * 4, (y * 18 + x) * 4 + 3);
+    }
+    return { pixels, stride: 18 };
+  };
+  const keptMask = { cx: 0.3, cy: 0.5, rx: 0.03, ry: 0.05, rotationRad: 0 };
+  const occludedMask = { cx: 0.7, cy: 0.5, rx: 0.03, ry: 0.05, rotationRad: 0 };
+  const result = vis.filter({}, [keptMask, occludedMask], 400, 200);
+  assert.deepEqual(result, [keptMask]);
 });

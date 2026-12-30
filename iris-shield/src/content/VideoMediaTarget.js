@@ -318,6 +318,8 @@ export class VideoMediaTarget extends MediaTarget {
           rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
             maskOpacity: settings.maskOpacity,
             borderFade: settings.irisEdgeFade,
+            irisStyle: settings.irisStyle,
+            irisHeartColor: settings.irisHeartColor,
             debugOverlay: settings.debugOverlay,
             debugShowBoxes: settings.debugShowBoxes,
             debugShowFaceMesh: settings.debugShowFaceMesh,

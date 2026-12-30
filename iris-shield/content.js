@@ -16,11 +16,13 @@
         maskMode: "female",
         minFemaleConfidence: _ExtensionSettings.DEFAULT_MIN_FEMALE_CONFIDENCE,
         faceDetectorConfidence: 0.25,
-        irisScale: 1.15,
+        irisStyle: "black",
+        irisHeartColor: "#ff4d8d",
+        irisScale: 1.08,
         irisRoundness: 1,
         irisEdgeFade: 0.35,
         clipToEyelids: true,
-        eyelidMargin: 0,
+        eyelidMargin: 0.04,
         maskOpacity: 1,
         maxInferenceDimension: 1280,
         videoInferenceDimension: 640,
@@ -61,6 +63,8 @@
       this.maskMode = state.maskMode === "all" ? "all" : "female";
       this.minFemaleConfidence = _ExtensionSettings.clampNumber(state.minFemaleConfidence, 0.05, 0.95, defaults.minFemaleConfidence);
       this.faceDetectorConfidence = _ExtensionSettings.clampNumber(state.faceDetectorConfidence, 0.1, 0.9, defaults.faceDetectorConfidence);
+      this.irisStyle = ["black", "sclera", "black-heart"].includes(state.irisStyle) ? state.irisStyle : defaults.irisStyle;
+      this.irisHeartColor = /^#[0-9a-f]{6}$/i.test(String(state.irisHeartColor ?? "")) ? String(state.irisHeartColor).toLowerCase() : defaults.irisHeartColor;
       this.irisScale = _ExtensionSettings.clampNumber(state.irisScale, 0.6, 2.2, defaults.irisScale);
       this.irisRoundness = _ExtensionSettings.clampNumber(state.irisRoundness, 0.5, 1, defaults.irisRoundness);
       this.irisEdgeFade = _ExtensionSettings.clampNumber(state.irisEdgeFade, 0, 0.8, defaults.irisEdgeFade);
@@ -154,6 +158,8 @@
         maskMode: this.maskMode,
         minFemaleConfidence: this.minFemaleConfidence,
         faceDetectorConfidence: this.faceDetectorConfidence,
+        irisStyle: this.irisStyle,
+        irisHeartColor: this.irisHeartColor,
         irisScale: this.irisScale,
         irisRoundness: this.irisRoundness,
         irisEdgeFade: this.irisEdgeFade,
@@ -187,16 +193,17 @@
     static MIN_EYE_OPENNESS = 0.11;
     static DEFAULT_EYELID_MARGIN = 0;
     /**
-     * Creates an IrisMaskGeometry value object with normalized center, radii, rotation, lighting, and eyelid clip polygon.
+     * Creates an IrisMaskGeometry value object with normalized geometry, lighting, sclera tone, and eyelid polygon.
      * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
      */
-    constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, eyelidPolygon = [] }) {
+    constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], eyelidPolygon = [] }) {
       this.cx = cx;
       this.cy = cy;
       this.rx = rx;
       this.ry = ry;
       this.rotationRad = Number.isFinite(rotationRad) ? rotationRad : 0;
       this.ambientLight = Number.isFinite(ambientLight) ? Math.min(1, Math.max(0.15, ambientLight)) : 0.65;
+      this.scleraRgb = Array.isArray(scleraRgb) && scleraRgb.length === 3 ? scleraRgb.map((v) => Math.min(255, Math.max(0, Math.round(Number(v) || 0)))) : [228, 224, 220];
       this.eyelidPolygon = eyelidPolygon;
     }
     /**
@@ -228,9 +235,14 @@
       const yawRad = Math.abs(face?.rotation?.angle?.yaw ?? 0);
       const leftW = rawSpecs[0].pose?.eyeW ?? 0;
       const rightW = rawSpecs[1].pose?.eyeW ?? 0;
+      const blinkLeft = Number(face?.eyeBlink?.left ?? 0);
+      const blinkRight = Number(face?.eyeBlink?.right ?? 0);
       return rawSpecs.map((spec, idx) => {
+        const blinkScore = idx === 0 ? blinkLeft : blinkRight;
+        if (blinkScore >= 0.62) return null;
         const otherW = idx === 0 ? rightW : leftW;
-        if (yawRad >= 0.72 && spec.pose && otherW > 0 && spec.pose.eyeW < otherW * 0.45) {
+        const minFarWidthRatio = yawRad >= 0.85 ? 0.62 : 0.5;
+        if (yawRad >= 0.68 && spec.pose && otherW > 0 && spec.pose.eyeW < otherW * minFarWidthRatio) {
           return null;
         }
         const widthRatioScale = otherW > 0 && spec.pose ? Math.min(1, spec.pose.eyeW / otherW) : 1;
@@ -439,6 +451,7 @@
         ry: Math.max(1.5, this.ry * height),
         rotationRad: this.rotationRad,
         ambientLight: this.ambientLight,
+        scleraRgb: this.scleraRgb,
         clipPolygon: this.eyelidPolygon.map(([nx, ny]) => [x + nx * width, y + ny * height])
       };
     }
@@ -454,6 +467,7 @@
         ry: this.ry,
         rotationRad: this.rotationRad,
         ambientLight: this.ambientLight,
+        scleraRgb: this.scleraRgb,
         eyelidPolygon: this.eyelidPolygon
       };
     }
@@ -722,8 +736,32 @@
 
   // src/content/EyeVisibility.js
   var EyeVisibility = class _EyeVisibility {
+    /**
+     * Evaluates pixel contrast around each eye and removes occluded eyes while preserving exact AI coordinates.
+     * Prevents 1D shadow shifts from pulling sub-pixel MediaPipe iris masks off center during video motion.
+     */
     filter(source, masks, width, height) {
-      if (!masks.length || !width || !height) return masks;
+      return this.filterOccluded(source, masks, width, height);
+    }
+    /**
+     * Filters out masks occluded by hands, microphones, or foreground objects without shifting landmarks.
+     * Safe to run inside OffscreenAnalyzer for static photos and unbuffered video frames.
+     */
+    filterOccluded(source, masks, width, height) {
+      const sampled = this.sampleEyePatches(source, masks, width, height);
+      if (!sampled) return masks;
+      const { pixels, stride } = sampled;
+      return masks.filter((mask, i) => {
+        if (mask.rx * width < 3 || mask.ry * height < 3) return true;
+        return _EyeVisibility.hasEyeContrast(pixels, stride, i * 9);
+      });
+    }
+    /**
+     * Samples compact 9x5 rotated luminance patches centered on every candidate mask in one batched readback.
+     * Returns null when pixel reading fails or source bounds are empty.
+     */
+    sampleEyePatches(source, masks, width, height) {
+      if (!masks.length || !width || !height) return null;
       try {
         if (!this.ctx) {
           const canvas = document.createElement("canvas");
@@ -747,18 +785,10 @@
           ctx.restore();
         });
         ctx.resetTransform();
-        const pixels = ctx.getImageData(0, 0, stride, 5).data;
-        const visible = [];
-        masks.forEach((mask, i) => {
-          if (mask.rx * width < 3 || mask.ry * height < 3) visible.push(mask);
-          else if (_EyeVisibility.hasEyeContrast(pixels, stride, i * 9)) {
-            visible.push(_EyeVisibility.alignPupil(mask, pixels, stride, i * 9, width, height));
-          }
-        });
-        return visible;
+        return { pixels: ctx.getImageData(0, 0, stride, 5).data, stride };
       } catch {
         this.ctx = null;
-        return masks;
+        return null;
       }
     }
     // Estimate the iris centre along the eyelid axis. Both sides must be
@@ -793,6 +823,10 @@
         cy: mask.cy + dx * width / height * Math.sin(mask.rotationRad)
       });
     }
+    /**
+     * Verifies that the sampled eye patch shows a genuine dark central pupil surrounded by brighter eye contrast.
+     * Rejects flat foreground obstructions such as hands, microphones, or bright shadows covering an eye.
+     */
     static hasEyeContrast(pixels, stride, offset) {
       let low = 255;
       let high = 0;
@@ -809,7 +843,7 @@
           if (x <= 1 || x >= 7) surround = Math.max(surround, luma);
         }
       }
-      return high - low >= 10 && pupil <= surround + 6;
+      return high - low >= 18 && pupil <= surround - 8;
     }
   };
 
@@ -907,6 +941,7 @@
           ry: mask.ry,
           rotationRad: mask.rotationRad,
           ambientLight: mask.ambientLight,
+          scleraRgb: mask.scleraRgb,
           eyelidPolygon: mask.eyelidPolygon.map(([px, py]) => [px + dx, py + dy])
         });
       });
@@ -972,6 +1007,7 @@
           px + (mask.eyelidPolygon[i][0] - px) * alpha,
           py + (mask.eyelidPolygon[i][1] - py) * alpha
         ]) : mask.eyelidPolygon;
+        const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((mask.scleraRgb[idx] ?? c) - c) * alpha));
         return new IrisMaskGeometry({
           cx: prev.cx + (mask.cx - prev.cx) * alpha,
           cy: prev.cy + (mask.cy - prev.cy) * alpha,
@@ -979,6 +1015,7 @@
           ry: prev.ry + (mask.ry - prev.ry) * alpha,
           rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, mask.rotationRad, alpha),
           ambientLight: prev.ambientLight + (mask.ambientLight - prev.ambientLight) * alpha,
+          scleraRgb,
           eyelidPolygon
         });
       });
@@ -1146,36 +1183,129 @@
 
   // src/shared/IrisEyeRenderer.js
   var IrisEyeRenderer = class _IrisEyeRenderer {
+    static scratchCanvas = null;
+    static scratchContext = null;
     /**
      * Draws all normalized iris masks onto a 2D canvas context mapped inside contentRect.
-     * Uses curved quadratic eyelid clipping, ambient lighting adaptation, and upper-eyelid shadow.
+     * Supports black, sclera, and black-heart eye-contact styles with feathered lash and corner transitions.
      */
     static drawIrisMasks(ctx, masks, contentRect, options = 1) {
       if (!ctx || !Array.isArray(masks) || !masks.length) return;
-      const config = typeof options === "number" ? { maskOpacity: options, borderFade: 0.35 } : { maskOpacity: options?.maskOpacity ?? 1, borderFade: options?.borderFade ?? 0.35 };
+      const config = typeof options === "number" ? { maskOpacity: options, borderFade: 0.35, irisStyle: "black", irisHeartColor: "#ff4d8d" } : {
+        maskOpacity: options?.maskOpacity ?? 1,
+        borderFade: options?.borderFade ?? 0.35,
+        irisStyle: options?.irisStyle ?? "black",
+        irisHeartColor: options?.irisHeartColor ?? "#ff4d8d"
+      };
+      const canCompositeFeather = typeof document !== "undefined" && typeof ctx.drawImage === "function";
       ctx.save();
       ctx.globalAlpha = config.maskOpacity;
       for (const mask of masks) {
         const mapped = mask.toRenderRectPixels(contentRect);
         if (mapped.rx <= 0 || mapped.ry <= 0) continue;
-        ctx.save();
-        if (mapped.clipPolygon.length >= 3) {
-          _IrisEyeRenderer.traceSmoothClosedPolygon(ctx, mapped.clipPolygon);
-          ctx.clip();
+        if (canCompositeFeather && mapped.clipPolygon.length >= 3) {
+          _IrisEyeRenderer.drawFeatheredClippedIris(ctx, mapped, config);
+        } else {
+          _IrisEyeRenderer.drawDirectClippedIris(ctx, mapped, config);
         }
-        _IrisEyeRenderer.drawSingleContactIris(
-          ctx,
-          mapped.cx,
-          mapped.cy,
-          mapped.rx,
-          mapped.ry,
-          mapped.rotationRad,
-          config.borderFade,
-          mapped.ambientLight
-        );
-        ctx.restore();
       }
       ctx.restore();
+    }
+    /**
+     * Draws one iris directly on the target canvas with standard clip path fallback.
+     * Used outside browser DOM contexts or when an iris has no eyelid polygon.
+     */
+    static drawDirectClippedIris(ctx, mapped, config) {
+      ctx.save();
+      if (mapped.clipPolygon.length >= 3) {
+        _IrisEyeRenderer.traceSmoothClosedPolygon(ctx, mapped.clipPolygon);
+        ctx.clip();
+      }
+      _IrisEyeRenderer.drawSingleContactIris(
+        ctx,
+        mapped.cx,
+        mapped.cy,
+        mapped.rx,
+        mapped.ry,
+        mapped.rotationRad,
+        config.borderFade,
+        mapped.ambientLight,
+        config.irisStyle,
+        config.irisHeartColor,
+        mapped.scleraRgb
+      );
+      ctx.restore();
+    }
+    /**
+     * Composites one iris onto a tiny HiDPI scratch canvas and masks it with a blurred eyelid polygon.
+     * Prevents razor-sharp cut lines at eyelashes, half-closed slits, and inner/outer eye corners.
+     */
+    static drawFeatheredClippedIris(ctx, mapped, config) {
+      const fadeRatio = Math.min(0.85, Math.max(0, Number(config.borderFade) || 0));
+      const outerR = Math.max(mapped.rx, mapped.ry);
+      const drawR = outerR * (1 + fadeRatio * 0.28);
+      const featherPx = Math.max(0.9, outerR * (0.07 + fadeRatio * 0.14));
+      const pad = Math.ceil(drawR * 1.15 + featherPx * 2 + 2);
+      const boxX = Math.floor(mapped.cx - pad);
+      const boxY = Math.floor(mapped.cy - pad);
+      const boxW = Math.max(4, pad * 2);
+      const boxH = Math.max(4, pad * 2);
+      const transform = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
+      const dpr = transform ? Math.min(2, Math.max(1, Math.hypot(transform.a, transform.b))) : 1;
+      const backingW = Math.ceil(boxW * dpr);
+      const backingH = Math.ceil(boxH * dpr);
+      const scratch = _IrisEyeRenderer.ensureScratchCanvas(backingW, backingH);
+      if (!scratch) {
+        _IrisEyeRenderer.drawDirectClippedIris(ctx, mapped, config);
+        return;
+      }
+      const { canvas: scratchCanvas, context: sCtx } = scratch;
+      sCtx.save();
+      sCtx.setTransform(1, 0, 0, 1, 0, 0);
+      sCtx.clearRect(0, 0, backingW, backingH);
+      sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      _IrisEyeRenderer.drawSingleContactIris(
+        sCtx,
+        mapped.cx - boxX,
+        mapped.cy - boxY,
+        mapped.rx,
+        mapped.ry,
+        mapped.rotationRad,
+        config.borderFade,
+        mapped.ambientLight,
+        config.irisStyle,
+        config.irisHeartColor,
+        mapped.scleraRgb
+      );
+      const localClip = mapped.clipPolygon.map(([px, py]) => [px - boxX, py - boxY]);
+      sCtx.save();
+      sCtx.globalCompositeOperation = "destination-in";
+      if ("filter" in sCtx) {
+        sCtx.filter = `blur(${featherPx.toFixed(2)}px)`;
+      }
+      sCtx.fillStyle = "#ffffff";
+      _IrisEyeRenderer.traceSmoothClosedPolygon(sCtx, localClip);
+      sCtx.fill();
+      sCtx.restore();
+      sCtx.restore();
+      ctx.drawImage(scratchCanvas, 0, 0, backingW, backingH, boxX, boxY, boxW, boxH);
+    }
+    /**
+     * Lazily allocates or expands the shared per-eye scratch canvas to at least minW x minH pixels.
+     * Reuses one scratch surface across frames to avoid 60 FPS DOM and texture allocations.
+     */
+    static ensureScratchCanvas(minW, minH) {
+      if (typeof document === "undefined") return null;
+      if (!_IrisEyeRenderer.scratchCanvas) {
+        _IrisEyeRenderer.scratchCanvas = document.createElement("canvas");
+        _IrisEyeRenderer.scratchContext = _IrisEyeRenderer.scratchCanvas.getContext("2d");
+      }
+      const canvas = _IrisEyeRenderer.scratchCanvas;
+      const context = _IrisEyeRenderer.scratchContext;
+      if (!context) return null;
+      if (canvas.width < minW) canvas.width = minW;
+      if (canvas.height < minH) canvas.height = minH;
+      return { canvas, context };
     }
     /**
      * Traces a smooth closed quadratic Bezier curve through polygon vertices so eyelid contours have no harsh corners.
@@ -1205,46 +1335,31 @@
       ctx.closePath();
     }
     /**
-     * Paints one oriented black contact lens with layered pupil depth, ambient-tuned shadow floor, lid shadow, and catchlight.
-     * Smoothly adapts darkness and specular gloss to surrounding eye illumination and borderFade.
+     * Paints one oriented contact lens in the configured style ('black', 'sclera', or 'black-heart').
+     * Preserves full 1x iris diameter, applies outward border fade, upper-lid shadow, and wet corneal highlights.
      */
-    static drawSingleContactIris(ctx, cx, cy, rx, ry, rotationRad = 0, borderFade = 0.35, ambientLight = 0.65) {
+    static drawSingleContactIris(ctx, cx, cy, rx, ry, rotationRad = 0, borderFade = 0.35, ambientLight = 0.65, irisStyle = "black", irisHeartColor = "#ff4d8d", scleraRgb = [228, 224, 220]) {
       const outerR = Math.max(rx, ry);
       if (outerR <= 0) return;
+      const fadeRatio = Math.min(0.85, Math.max(0, Number(borderFade) || 0));
+      const drawR = fadeRatio <= 0.02 ? outerR : outerR * (1 + fadeRatio * 0.28);
+      const light = Math.min(1, Math.max(0.15, Number(ambientLight) || 0.65));
       ctx.save();
       ctx.translate(cx, cy);
       if (rotationRad) {
         ctx.rotate(rotationRad);
       }
       ctx.scale(rx / outerR, ry / outerR);
-      const light = Math.min(1, Math.max(0.15, Number(ambientLight) || 0.65));
-      const darkLift = Math.round((1 - light) * 7);
-      const pupilColor = `rgb(${2 + darkLift}, ${2 + darkLift}, ${4 + darkLift})`;
-      const irisBodyColor = `rgb(${7 + darkLift}, ${8 + darkLift}, ${12 + darkLift})`;
-      const rimColor = `rgb(${12 + darkLift}, ${14 + darkLift}, ${20 + darkLift})`;
-      const fadeRatio = Math.min(0.85, Math.max(0, Number(borderFade) || 0));
-      const irisGradient = ctx.createRadialGradient(0, 0, outerR * 0.08, 0, 0, outerR);
-      irisGradient.addColorStop(0, pupilColor);
-      if (fadeRatio <= 0.02) {
-        irisGradient.addColorStop(0.36, pupilColor);
-        irisGradient.addColorStop(0.62, irisBodyColor);
-        irisGradient.addColorStop(0.92, rimColor);
-        irisGradient.addColorStop(1, rimColor);
+      if (irisStyle === "sclera") {
+        _IrisEyeRenderer.drawScleraLensBase(ctx, drawR, outerR, fadeRatio, scleraRgb);
       } else {
-        const solidEdge = Math.max(0.24, 1 - fadeRatio * 0.85);
-        const midFade = (solidEdge + 1) * 0.5;
-        irisGradient.addColorStop(Math.min(0.34, solidEdge * 0.45), pupilColor);
-        irisGradient.addColorStop(Math.min(0.65, solidEdge * 0.78), irisBodyColor);
-        irisGradient.addColorStop(solidEdge, rimColor);
-        irisGradient.addColorStop(midFade, `rgba(${12 + darkLift}, ${14 + darkLift}, ${20 + darkLift}, 0.50)`);
-        irisGradient.addColorStop(1, `rgba(${14 + darkLift}, ${16 + darkLift}, ${22 + darkLift}, 0)`);
+        _IrisEyeRenderer.drawDarkLensBase(ctx, drawR, outerR, fadeRatio, light);
+        if (irisStyle === "black-heart" && outerR >= 3.2) {
+          _IrisEyeRenderer.drawHeartOverlay(ctx, outerR, irisHeartColor, light);
+        }
       }
-      ctx.fillStyle = irisGradient;
-      ctx.beginPath();
-      ctx.arc(0, 0, outerR, 0, Math.PI * 2);
-      ctx.fill();
       if (outerR >= 3) {
-        _IrisEyeRenderer.drawUpperLidShadow(ctx, outerR, light);
+        _IrisEyeRenderer.drawUpperLidShadow(ctx, drawR, light, irisStyle === "sclera" ? 0.2 : 0.34);
       }
       if (outerR >= 3.5) {
         _IrisEyeRenderer.drawCornealHighlights(ctx, outerR, light);
@@ -1252,11 +1367,84 @@
       ctx.restore();
     }
     /**
+     * Paints the dark obsidian contact-lens gradient with subtle concentric pupil depth and outward border fade.
+     * Shared by both standard black and black-heart contact-lens styles.
+     */
+    static drawDarkLensBase(ctx, drawR, outerR, fadeRatio, light) {
+      const darkLift = Math.round((1 - light) * 7);
+      const pupilColor = `rgb(${2 + darkLift}, ${2 + darkLift}, ${4 + darkLift})`;
+      const irisBodyColor = `rgb(${7 + darkLift}, ${8 + darkLift}, ${12 + darkLift})`;
+      const rimColor = `rgb(${12 + darkLift}, ${14 + darkLift}, ${20 + darkLift})`;
+      const irisGradient = ctx.createRadialGradient(0, 0, drawR * 0.06, 0, 0, drawR);
+      irisGradient.addColorStop(0, pupilColor);
+      if (fadeRatio <= 0.02) {
+        irisGradient.addColorStop(0.36, pupilColor);
+        irisGradient.addColorStop(0.65, irisBodyColor);
+        irisGradient.addColorStop(0.95, rimColor);
+        irisGradient.addColorStop(1, rimColor);
+      } else {
+        const targetCoreEnd = Math.min(0.92, outerR * 0.94 / drawR);
+        const midFade = (targetCoreEnd + 1) * 0.5;
+        irisGradient.addColorStop(targetCoreEnd * 0.36, pupilColor);
+        irisGradient.addColorStop(targetCoreEnd * 0.72, irisBodyColor);
+        irisGradient.addColorStop(targetCoreEnd, rimColor);
+        irisGradient.addColorStop(midFade, `rgba(${12 + darkLift}, ${14 + darkLift}, ${20 + darkLift}, 0.45)`);
+        irisGradient.addColorStop(1, `rgba(${14 + darkLift}, ${16 + darkLift}, ${22 + darkLift}, 0)`);
+      }
+      ctx.fillStyle = irisGradient;
+      ctx.beginPath();
+      ctx.arc(0, 0, drawR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    /**
+     * Paints a blank sclera-white lens tinted to match the eye's sampled surrounding sclera RGB color.
+     * Blends smoothly outward into surrounding sclera pixels using borderFade.
+     */
+    static drawScleraLensBase(ctx, drawR, outerR, fadeRatio, scleraRgb) {
+      const [r = 228, g = 224, b = 220] = Array.isArray(scleraRgb) ? scleraRgb : [228, 224, 220];
+      const centerColor = `rgb(${Math.min(255, r + 4)}, ${Math.min(255, g + 4)}, ${Math.min(255, b + 4)})`;
+      const bodyColor = `rgb(${r}, ${g}, ${b})`;
+      const grad = ctx.createRadialGradient(0, 0, drawR * 0.1, 0, 0, drawR);
+      grad.addColorStop(0, centerColor);
+      if (fadeRatio <= 0.02) {
+        grad.addColorStop(0.7, bodyColor);
+        grad.addColorStop(1, bodyColor);
+      } else {
+        const solidEnd = Math.min(0.92, outerR * 0.92 / drawR);
+        grad.addColorStop(solidEnd, bodyColor);
+        grad.addColorStop((solidEnd + 1) * 0.5, `rgba(${r}, ${g}, ${b}, 0.55)`);
+        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      }
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, drawR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    /**
+     * Draws a soft-edged colored heart symbol centered inside a dark contact lens.
+     * Scales proportionally to iris radius and tempers opacity subtly in dim rooms so it looks natural under gloss.
+     */
+    static drawHeartOverlay(ctx, outerR, hexColor, ambientLight) {
+      const s = outerR * 0.52;
+      const alpha = Math.min(0.95, 0.72 + ambientLight * 0.25);
+      ctx.save();
+      ctx.translate(0, s * 0.06);
+      ctx.globalAlpha *= alpha;
+      ctx.fillStyle = /^#[0-9a-f]{6}$/i.test(hexColor) ? hexColor : "#ff4d8d";
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.78);
+      ctx.bezierCurveTo(-s * 1.15, s * 0.05, -s * 0.95, -s * 0.88, 0, -s * 0.26);
+      ctx.bezierCurveTo(s * 0.95, -s * 0.88, s * 1.15, s * 0.05, 0, s * 0.78);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    /**
      * Shades the top portion of the contact lens with a soft upper-eyelid ambient shadow gradient.
      * Mimics real upper eyelash occlusion so the top edge integrates naturally into the eye socket.
      */
-    static drawUpperLidShadow(ctx, outerR, ambientLight) {
-      const shadowAlpha = (0.32 + 0.18 * (1 - ambientLight)).toFixed(2);
+    static drawUpperLidShadow(ctx, outerR, ambientLight, baseAlpha = 0.34) {
+      const shadowAlpha = (baseAlpha + 0.16 * (1 - ambientLight)).toFixed(2);
       const lidShadow = ctx.createLinearGradient(0, -outerR, 0, -outerR * 0.08);
       lidShadow.addColorStop(0, `rgba(2, 2, 5, ${shadowAlpha})`);
       lidShadow.addColorStop(1, "rgba(2, 2, 5, 0)");
@@ -1377,7 +1565,7 @@
     static MAX_BUFFER_FRAMES = 44;
     static MAX_HISTORY_SAMPLES = 120;
     static MAX_INTERPOLATION_LINK = 0.22;
-    static MAX_CARRY_FORWARD_MS = 125;
+    static MAX_CARRY_FORWARD_MS = 180;
     static MAX_FRAME_AGE_MS = 200;
     /**
      * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
@@ -1463,6 +1651,8 @@
     renderDelayedFrame(now, delayMs, {
       maskOpacity = 1,
       borderFade = 0.35,
+      irisStyle = "black",
+      irisHeartColor = "#ff4d8d",
       debugOverlay = false,
       debugShowBoxes = true,
       debugShowFaceMesh = true,
@@ -1498,7 +1688,7 @@
           entry.visibleMasks = this.visibility.filter(entry.handle, masks, entry.width, entry.height);
         }
         const visible = entry.visibleMasks;
-        this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade });
+        this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade, irisStyle, irisHeartColor });
       }
       if (debugOverlay && debugFaces.length > 0) {
         DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
@@ -1597,6 +1787,7 @@
           px + (next.eyelidPolygon[idx][0] - px) * t,
           py + (next.eyelidPolygon[idx][1] - py) * t
         ]) : t < 0.5 ? prev.eyelidPolygon : next.eyelidPolygon;
+        const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((next.scleraRgb[idx] ?? c) - c) * t));
         interpolated.push(new IrisMaskGeometry({
           cx: prev.cx + (next.cx - prev.cx) * t,
           cy: prev.cy + (next.cy - prev.cy) * t,
@@ -1604,6 +1795,7 @@
           ry: prev.ry + (next.ry - prev.ry) * t,
           rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
           ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t,
+          scleraRgb,
           eyelidPolygon
         }));
       }
@@ -2010,6 +2202,8 @@
             rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
               maskOpacity: settings.maskOpacity,
               borderFade: settings.irisEdgeFade,
+              irisStyle: settings.irisStyle,
+              irisHeartColor: settings.irisHeartColor,
               debugOverlay: settings.debugOverlay,
               debugShowBoxes: settings.debugShowBoxes,
               debugShowFaceMesh: settings.debugShowFaceMesh,
@@ -2489,6 +2683,8 @@
       const {
         maskOpacity = 1,
         irisEdgeFade = 0.35,
+        irisStyle = "black",
+        irisHeartColor = "#ff4d8d",
         debugOverlay = false,
         debugShowBoxes = true,
         debugShowFaceMesh = true,
@@ -2518,7 +2714,12 @@
           computedStyle.objectPosition ?? "50% 50%"
         );
         if (renderMasks.length > 0) {
-          this.drawTargetMasks(ctx, renderMasks, rect, contentRect, { maskOpacity, borderFade: irisEdgeFade });
+          this.drawTargetMasks(ctx, renderMasks, rect, contentRect, {
+            maskOpacity,
+            borderFade: irisEdgeFade,
+            irisStyle,
+            irisHeartColor
+          });
         }
         if (debugOverlay && target.debugFaces.length > 0) {
           this.drawDebugBoxes(ctx, target.debugFaces, rect, contentRect, {

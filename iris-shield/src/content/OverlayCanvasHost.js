@@ -129,6 +129,8 @@ export class OverlayCanvasHost {
     const {
       maskOpacity = 1,
       irisEdgeFade = 0.35,
+      irisStyle = 'black',
+      irisHeartColor = '#ff4d8d',
       debugOverlay = false,
       debugShowBoxes = true,
       debugShowFaceMesh = true,
@@ -163,7 +165,12 @@ export class OverlayCanvasHost {
       );
 
       if (renderMasks.length > 0) {
-        this.drawTargetMasks(ctx, renderMasks, rect, contentRect, { maskOpacity, borderFade: irisEdgeFade });
+        this.drawTargetMasks(ctx, renderMasks, rect, contentRect, {
+          maskOpacity,
+          borderFade: irisEdgeFade,
+          irisStyle,
+          irisHeartColor,
+        });
       }
       if (debugOverlay && target.debugFaces.length > 0) {
         this.drawDebugBoxes(ctx, target.debugFaces, rect, contentRect, {

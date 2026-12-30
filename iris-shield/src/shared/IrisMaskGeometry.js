@@ -8,16 +8,19 @@ export class IrisMaskGeometry {
   static DEFAULT_EYELID_MARGIN = 0.0;
 
   /**
-   * Creates an IrisMaskGeometry value object with normalized center, radii, rotation, lighting, and eyelid clip polygon.
+   * Creates an IrisMaskGeometry value object with normalized geometry, lighting, sclera tone, and eyelid polygon.
    * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
    */
-  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, eyelidPolygon = [] }) {
+  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], eyelidPolygon = [] }) {
     this.cx = cx;
     this.cy = cy;
     this.rx = rx;
     this.ry = ry;
     this.rotationRad = Number.isFinite(rotationRad) ? rotationRad : 0;
     this.ambientLight = Number.isFinite(ambientLight) ? Math.min(1, Math.max(0.15, ambientLight)) : 0.65;
+    this.scleraRgb = Array.isArray(scleraRgb) && scleraRgb.length === 3
+      ? scleraRgb.map((v) => Math.min(255, Math.max(0, Math.round(Number(v) || 0))))
+      : [228, 224, 220];
     this.eyelidPolygon = eyelidPolygon;
   }
 
@@ -56,11 +59,17 @@ export class IrisMaskGeometry {
     const yawRad = Math.abs(face?.rotation?.angle?.yaw ?? 0);
     const leftW = rawSpecs[0].pose?.eyeW ?? 0;
     const rightW = rawSpecs[1].pose?.eyeW ?? 0;
+    const blinkLeft = Number(face?.eyeBlink?.left ?? 0);
+    const blinkRight = Number(face?.eyeBlink?.right ?? 0);
 
     return rawSpecs
       .map((spec, idx) => {
+        const blinkScore = idx === 0 ? blinkLeft : blinkRight;
+        if (blinkScore >= 0.62) return null;
+
         const otherW = idx === 0 ? rightW : leftW;
-        if (yawRad >= 0.72 && spec.pose && otherW > 0 && spec.pose.eyeW < otherW * 0.45) {
+        const minFarWidthRatio = yawRad >= 0.85 ? 0.62 : 0.50;
+        if (yawRad >= 0.68 && spec.pose && otherW > 0 && spec.pose.eyeW < otherW * minFarWidthRatio) {
           return null;
         }
         const widthRatioScale = otherW > 0 && spec.pose ? Math.min(1.0, spec.pose.eyeW / otherW) : 1.0;
@@ -309,6 +318,7 @@ export class IrisMaskGeometry {
       ry: Math.max(1.5, this.ry * height),
       rotationRad: this.rotationRad,
       ambientLight: this.ambientLight,
+      scleraRgb: this.scleraRgb,
       clipPolygon: this.eyelidPolygon.map(([nx, ny]) => [x + nx * width, y + ny * height]),
     };
   }
@@ -325,6 +335,7 @@ export class IrisMaskGeometry {
       ry: this.ry,
       rotationRad: this.rotationRad,
       ambientLight: this.ambientLight,
+      scleraRgb: this.scleraRgb,
       eyelidPolygon: this.eyelidPolygon,
     };
   }

@@ -3,8 +3,35 @@ import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
 // Check the displayed pixels because a face mesh can still predict an eye
 // behind a hand. Batch all eye crops into one small canvas read per frame.
 export class EyeVisibility {
+  /**
+   * Evaluates pixel contrast around each eye and removes occluded eyes while preserving exact AI coordinates.
+   * Prevents 1D shadow shifts from pulling sub-pixel MediaPipe iris masks off center during video motion.
+   */
   filter(source, masks, width, height) {
-    if (!masks.length || !width || !height) return masks;
+    return this.filterOccluded(source, masks, width, height);
+  }
+
+  /**
+   * Filters out masks occluded by hands, microphones, or foreground objects without shifting landmarks.
+   * Safe to run inside OffscreenAnalyzer for static photos and unbuffered video frames.
+   */
+  filterOccluded(source, masks, width, height) {
+    const sampled = this.sampleEyePatches(source, masks, width, height);
+    if (!sampled) return masks;
+
+    const { pixels, stride } = sampled;
+    return masks.filter((mask, i) => {
+      if (mask.rx * width < 3 || mask.ry * height < 3) return true;
+      return EyeVisibility.hasEyeContrast(pixels, stride, i * 9);
+    });
+  }
+
+  /**
+   * Samples compact 9x5 rotated luminance patches centered on every candidate mask in one batched readback.
+   * Returns null when pixel reading fails or source bounds are empty.
+   */
+  sampleEyePatches(source, masks, width, height) {
+    if (!masks.length || !width || !height) return null;
     try {
       if (!this.ctx) {
         const canvas = document.createElement('canvas');
@@ -17,7 +44,6 @@ export class EyeVisibility {
       ctx.clearRect(0, 0, stride, 5);
       masks.forEach(({ cx, cy, rx, ry, rotationRad }, i) => {
         ctx.setTransform(1, 0, 0, 1, i * 9 + 4.5, 2.5);
-        // Rotate the sampling area with the eyelids. Clip adjacent crops.
         ctx.save();
         ctx.beginPath();
         ctx.rect(-4.5, -2.5, 9, 5);
@@ -29,19 +55,10 @@ export class EyeVisibility {
         ctx.restore();
       });
       ctx.resetTransform();
-      const pixels = ctx.getImageData(0, 0, stride, 5).data;
-      const visible = [];
-      masks.forEach((mask, i) => {
-        if (mask.rx * width < 3 || mask.ry * height < 3) visible.push(mask);
-        else if (EyeVisibility.hasEyeContrast(pixels, stride, i * 9)) {
-          visible.push(EyeVisibility.alignPupil(mask, pixels, stride, i * 9, width, height));
-        }
-      });
-      return visible;
+      return { pixels: ctx.getImageData(0, 0, stride, 5).data, stride };
     } catch {
-      // Preserve coverage if the browser blocks pixel access.
       this.ctx = null;
-      return masks;
+      return null;
     }
   }
 
@@ -78,6 +95,10 @@ export class EyeVisibility {
     });
   }
 
+  /**
+   * Verifies that the sampled eye patch shows a genuine dark central pupil surrounded by brighter eye contrast.
+   * Rejects flat foreground obstructions such as hands, microphones, or bright shadows covering an eye.
+   */
   static hasEyeContrast(pixels, stride, offset) {
     let low = 255;
     let high = 0;
@@ -94,7 +115,6 @@ export class EyeVisibility {
         if (x <= 1 || x >= 7) surround = Math.max(surround, luma);
       }
     }
-    // Reject flat patches and bright obstructions over a darker background.
-    return high - low >= 10 && pupil <= surround + 6;
+    return high - low >= 18 && pupil <= surround - 8;
   }
 }

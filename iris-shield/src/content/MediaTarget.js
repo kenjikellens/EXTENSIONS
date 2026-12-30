@@ -168,6 +168,6 @@ export class MediaTarget {
     this.whiskers = whiskers;
     this.femaleFaceCount = femaleFaceCount;
     this.debugFaces = debugFaces;
-    this.callbacks.onMasksUpdated();
+    this.callbacks.onMasksUpdated(true, this.shouldDrawOnOverlayHost());
   }
 }

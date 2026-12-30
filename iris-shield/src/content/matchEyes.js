@@ -4,6 +4,7 @@ export function matchEyes(current, candidates, maxDistance) {
   const pairs = [];
   for (const eye of current) {
     for (const candidate of candidates) {
+      if (eye.side && candidate.side && eye.side !== candidate.side) continue;
       const distance = Math.hypot(eye.cx - candidate.cx, eye.cy - candidate.cy);
       if (distance <= maxDistance) pairs.push({ eye, candidate, distance });
     }

@@ -96,7 +96,12 @@ export class WhiskerGeometry {
     const baseLen = Math.hypot(baseDx, baseDy);
     if (baseLen < WhiskerGeometry.MIN_CHEEK_SPAN_PX) return [];
 
-    // Rotate from the cheek midline (lifting middle slightly above neutral jaw slope) using equal steps.
+    // On the far cheek the projected jaw can slope steeply toward the ear.
+    // Keep the fan aligned with the face while retaining a little of that curvature.
+    const rise = Math.max(-0.15, Math.min(0.15, (baseDx * upDir[0] + baseDy * upDir[1]) / baseLen * 0.38));
+    const across = sideSign * Math.sqrt(1 - rise * rise);
+    const axisX = baseLen * (-upDir[1] * across + upDir[0] * rise);
+    const axisY = baseLen * (upDir[0] * across + upDir[1] * rise);
     const centerTiltRad = -sideSign * ((4 * Math.PI) / 180);
     const step = WhiskerGeometry.FAN_STEP_RAD;
     const rows = [
@@ -108,8 +113,8 @@ export class WhiskerGeometry {
     return rows.map((row) => {
       const cosA = Math.cos(row.angle);
       const sinA = Math.sin(row.angle);
-      const rotX = baseDx * cosA - baseDy * sinA;
-      const rotY = baseDx * sinA + baseDy * cosA;
+      const rotX = axisX * cosA - axisY * sinA;
+      const rotY = axisX * sinA + axisY * cosA;
       const sx = origin[0] + baseDx * row.outward + upDir[0] * (baseLen * row.startUpOffset);
       const sy = origin[1] + baseDy * row.outward + upDir[1] * (baseLen * row.startUpOffset);
       const ex = sx + rotX * row.lengthMult;

@@ -59,8 +59,9 @@ export class EyeLightingSampler {
         ctx.translate(w / 2, h / 2);
         ctx.scale(8 / rxPx, 8 / ryPx);
         ctx.rotate(-angle);
-        ctx.translate(-mask.cx * frameWidth, -mask.cy * frameHeight);
-        ctx.drawImage(sourceCanvas, 0, 0);
+        const pad = Math.ceil(Math.hypot(2 * rxPx, ryPx)) + 1;
+        ctx.drawImage(sourceCanvas, mask.cx * frameWidth - pad, mask.cy * frameHeight - pad,
+          2 * pad, 2 * pad, -pad, -pad, 2 * pad, 2 * pad);
       } finally {
         ctx.restore();
       }
@@ -99,7 +100,7 @@ export class EyeLightingSampler {
       const ambientLight = Math.min(1.0, Math.max(0.15, Math.round((lumaSum / valid) * 100) / 100));
       flankSamples.sort((a, b) => b.whiteness - a.whiteness);
       const topFlanks = flankSamples.slice(0, Math.max(2, Math.ceil(flankSamples.length * 0.35)));
-      const scleraRgb = topFlanks.length > 0
+      const sampledRgb = topFlanks.length > 0
         ? [
             Math.round(topFlanks.reduce((s, c) => s + c.r, 0) / topFlanks.length),
             Math.round(topFlanks.reduce((s, c) => s + c.g, 0) / topFlanks.length),
@@ -107,6 +108,11 @@ export class EyeLightingSampler {
           ]
         : [...EyeLightingSampler.DEFAULT_SCLERA];
 
+      // Warm light may include skin at the eye corners. Limit its chroma while
+      // keeping enough local colour and brightness to avoid a stark white disc.
+      const brightest = Math.max(...sampledRgb);
+      const tint = Math.min(1, 16 / Math.max(1, brightest - Math.min(...sampledRgb)));
+      const scleraRgb = sampledRgb.map(channel => Math.round(brightest + (channel - brightest) * tint));
       const glint = Math.min(rxPx, ryPx) >= 5 && valid === count
         ? EyeLightingSampler.findGlint(luminance)
         : null;

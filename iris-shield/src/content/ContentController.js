@@ -28,7 +28,7 @@ export class ContentController {
     this.mediaObserver = new MediaObserver({
       analyzeFrame: (dataUrl, options) => this.analyzeFrame(dataUrl, options),
       fetchCrossOriginImage: (imageUrl) => this.fetchCrossOriginImage(imageUrl),
-      onMasksUpdated: (syncStats = true) => this.handleMasksUpdated(syncStats),
+      onMasksUpdated: (syncStats, repaint) => this.handleMasksUpdated(syncStats, repaint),
       getSettings: () => this.settings,
     });
   }
@@ -236,8 +236,8 @@ export class ContentController {
    * Repaints the overlay canvas and optionally schedules a throttled tab statistics update.
    * Skips stats IPC during high-frequency motion-prediction repaints between video inferences.
    */
-  handleMasksUpdated(syncStats = true) {
-    this.overlayHost.scheduleRender();
+  handleMasksUpdated(syncStats = true, repaint = true) {
+    if (repaint) this.overlayHost.scheduleRender();
     if (!syncStats || this.statsTimer) return;
     this.statsTimer = window.setTimeout(async () => {
       this.statsTimer = 0;

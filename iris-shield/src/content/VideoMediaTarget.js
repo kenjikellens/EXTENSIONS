@@ -34,7 +34,7 @@ export class VideoMediaTarget extends MediaTarget {
     this.displayDelay = 0;
     this.lastDisplayAt = 0;
     this.lastInferenceAt = 0;
-    this.lastBufferPushAt = 0;
+    this.lastBufferPushAt = -Infinity;
     this.frameHandle = 0;
     this.displayRafId = 0;
     this.usesVideoFrameCallback = typeof element.requestVideoFrameCallback === 'function';
@@ -43,6 +43,10 @@ export class VideoMediaTarget extends MediaTarget {
     this.boundReset = () => {
       this.generation++;
       this.lastInferenceAt = -Infinity;
+      this.lastBufferPushAt = -Infinity;
+      this.presentationTime = null;
+      this.externalAt = null;
+      this.lastOverlayFrame = null;
       this.lastMediaTime = -1;
       this.lastPresentedFrames = 0;
       this.smoother.reset();
@@ -205,31 +209,29 @@ export class VideoMediaTarget extends MediaTarget {
     return Math.max(80, Math.min(1000, settings.videoBufferDelayMs ?? 300));
   }
 
-  /**
-   * Returns motion-compensated smoothed iris masks, or timeline-synced masks when SmoothFrames is active.
-   * Returns exact smoothed masks when paused.
-   */
+  // OverlayCanvasHost asks for eyes, whiskers and debug geometry on the same tick.
+  // Compute one timeline sample so all three stay locked to the same image.
+  externalSample(now) {
+    if (this.externalAt === now && this.externalOverlay === this.activeExternalOverlay) return this.externalResult;
+    const delay = ExternalVideoOverlayDetector.estimateDelayMs(this.activeExternalOverlay, this.sourceFrameDurationMs);
+    this.externalAt = now;
+    this.externalOverlay = this.activeExternalOverlay;
+    this.externalResult = delay > 0 && this.videoBuffer.analyzedHistory.length
+      ? this.videoBuffer.getMasksForTimestamp(now - delay,
+          this.callbacks.getSettings().motionCompensation ? this.motionPredictor : null)
+      : null;
+    return this.externalResult;
+  }
+
   getRenderableMasks(now = performance.now()) {
-    if (this.activeExternalOverlay) {
-      const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
-        this.activeExternalOverlay,
-        this.sourceFrameDurationMs,
-      );
-      if (delayMs > 0) {
-        const synced = this.videoBuffer.getMasksForTimestamp(now - delayMs);
-        if (synced.masks.length > 0 || this.videoBuffer.analyzedHistory.length > 0) {
-          return synced.masks;
-        }
-      }
-      return this.masks;
-    }
+    if (this.activeExternalOverlay) return this.externalSample(now)?.masks ?? this.masks;
 
     const enabled = !this.isBufferRenderingActive
       && !this.element.paused
       && !this.element.ended
       && Boolean(this.callbacks.getSettings().motionCompensation);
     if (!this.element.paused && now - this.motionPredictor.capturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
-    const masks = this.motionPredictor.getPredictedMasks(now, enabled);
+    const masks = this.motionPredictor.getPredictedMasks(this.presentationTime ?? now, enabled);
     return this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
   }
 
@@ -238,26 +240,14 @@ export class VideoMediaTarget extends MediaTarget {
    * Returns exact smoothed whiskers when video playback is paused.
    */
   getRenderableWhiskers(now = performance.now()) {
-    if (this.activeExternalOverlay) {
-      const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
-        this.activeExternalOverlay,
-        this.sourceFrameDurationMs,
-      );
-      if (delayMs > 0) {
-        const synced = this.videoBuffer.getMasksForTimestamp(now - delayMs);
-        if (synced.whiskers.length > 0 || this.videoBuffer.analyzedHistory.length > 0) {
-          return synced.whiskers;
-        }
-      }
-      return this.whiskers;
-    }
+    if (this.activeExternalOverlay) return this.externalSample(now)?.whiskers ?? this.whiskers;
 
     const enabled = !this.isBufferRenderingActive
       && !this.element.paused
       && !this.element.ended
       && Boolean(this.callbacks.getSettings().motionCompensation);
     if (!this.element.paused && now - this.motionPredictor.whiskerCapturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
-    return this.motionPredictor.getPredictedWhiskers(now, enabled);
+    return this.motionPredictor.getPredictedWhiskers(this.presentationTime ?? now, enabled);
   }
 
   /**
@@ -265,36 +255,34 @@ export class VideoMediaTarget extends MediaTarget {
    * Keeps debug overlays visually aligned when SmoothFrames introduces lookahead buffering lag.
    */
   getDebugFaces(now = performance.now()) {
-    if (!this.activeExternalOverlay) return this.debugFaces;
-    const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
-      this.activeExternalOverlay,
-      this.sourceFrameDurationMs,
-    );
-    if (delayMs <= 0 || !this.videoBuffer.analyzedHistory.length) return this.debugFaces;
-    return this.videoBuffer.getMasksForTimestamp(now - delayMs).debugFaces;
+    return this.activeExternalOverlay ? this.externalSample(now)?.debugFaces ?? this.debugFaces : this.debugFaces;
   }
 
-  /**
-   * Updates the smoothed estimate of source video frame duration from requestVideoFrameCallback metadata.
-   * Lets mask delay lock onto SmoothFrames' 2x source-frame lookahead across 24/30/60 FPS streams.
-   */
-  updateSourceFrameCadence(metadata) {
-    if (!metadata || !Number.isFinite(metadata.mediaTime)) return;
+  // Keep the frame and its analysis on one presentation clock. Callback arrival
+  // can jitter by a refresh even when the original media timestamps are regular.
+  updateSourceFrameCadence(metadata, now = performance.now()) {
+    if (!Number.isFinite(metadata?.mediaTime)) return now;
     const rate = this.element.playbackRate || 1;
-    const deltaMedia = metadata.mediaTime - this.lastMediaTime;
-    const presentedDelta = this.lastPresentedFrames > 0 && metadata.presentedFrames > this.lastPresentedFrames
-      ? metadata.presentedFrames - this.lastPresentedFrames
-      : 1;
+    const expected = Number.isFinite(metadata.expectedDisplayTime) ? metadata.expectedDisplayTime : now;
+    const elapsed = (metadata.mediaTime - this.lastMediaTime) * 1000 / rate;
+    const presented = this.lastPresentedFrames && metadata.presentedFrames > this.lastPresentedFrames
+      ? metadata.presentedFrames - this.lastPresentedFrames : 1;
+    const frameMs = elapsed / presented;
+    const continuous = this.lastMediaTime >= 0 && elapsed > 0 && elapsed < 250 && this.lastRate === rate;
+    if (continuous && frameMs >= 6 && frameMs <= 125) {
+      this.sourceFrameDurationMs += (frameMs - this.sourceFrameDurationMs) * 0.2;
+    }
+    const projected = this.presentationTime + elapsed;
+    const drift = expected - projected;
+    // Small corrections avoid adding callback jitter back into 24/30/60 fps streams.
+    const stamp = continuous && Math.abs(drift) < 48
+      ? projected + Math.max(-0.5, Math.min(0.5, drift * 0.035))
+      : expected;
     this.lastMediaTime = metadata.mediaTime;
     this.lastPresentedFrames = metadata.presentedFrames || 0;
-    if (deltaMedia <= 0 || rate <= 0) return;
-
-    const frameMs = (deltaMedia / (rate * presentedDelta)) * 1000;
-    if (frameMs >= 6 && frameMs <= 125) {
-      this.sourceFrameDurationMs = this.sourceFrameDurationMs
-        ? this.sourceFrameDurationMs * 0.8 + frameMs * 0.2
-        : frameMs;
-    }
+    this.lastRate = rate;
+    this.presentationTime = Math.max(stamp, (this.presentationTime ?? -Infinity) + 0.01);
+    return this.presentationTime;
   }
 
   /**
@@ -359,27 +347,22 @@ export class VideoMediaTarget extends MediaTarget {
       this.frameHandle = 0;
       if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
 
-      this.updateSourceFrameCadence(metadata);
+      const capturedAt = this.updateSourceFrameCadence(metadata);
       this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
 
-      const capturedAt = performance.now();
       const settings = this.callbacks.getSettings();
-      if (
-        this.canBuffer(settings)
-        && this.element.readyState >= 2
-        && this.hasAnalyzableSize()
-      ) {
-        const now = capturedAt;
+      const ready = this.element.readyState >= 2 && !this.element.seeking && this.hasAnalyzableSize();
+      if (ready && this.canBuffer(settings)) {
         const minPushGap = this.getEffectiveDelayMs(settings) / (SyncedVideoBuffer.MAX_BUFFER_FRAMES - 3);
-        if (now - this.lastBufferPushAt >= minPushGap) {
-          this.lastBufferPushAt = now;
-          this.videoBuffer.pushCurrentFrame(now, settings.videoRenderDimension).catch((error) => {
+        if (capturedAt - this.lastBufferPushAt >= minPushGap) {
+          this.lastBufferPushAt = capturedAt;
+          this.videoBuffer.pushCurrentFrame(capturedAt, settings.videoRenderDimension).catch((error) => {
             if (!this.isDisposed && error?.name === 'SecurityError') this.markProtectedStream();
           });
         }
       }
 
-      this.sampleCurrentFrameIfDue(capturedAt);
+      if (ready) this.sampleCurrentFrameIfDue(capturedAt, true);
 
       if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
         this.scheduleNextTick();
@@ -439,6 +422,7 @@ export class VideoMediaTarget extends MediaTarget {
         const delayMs = this.advanceDelay(now, this.getEffectiveDelayMs(settings));
         try {
           rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
+            motionPredictor: settings.motionCompensation ? this.motionPredictor : null,
             maskOpacity: settings.maskOpacity,
             borderFade: settings.irisEdgeFade,
             irisStyle: settings.irisStyle,
@@ -472,7 +456,12 @@ export class VideoMediaTarget extends MediaTarget {
         } else {
           this.useLiveVideo();
         }
-        if (this.masks?.length || this.whiskers?.length || this.debugFaces?.length || this.activeExternalOverlay) {
+        // The native frame only changes at video cadence. External interpolators
+        // can produce a new image on every display refresh.
+        const frame = this.presentationTime ?? now;
+        if (this.activeExternalOverlay || (frame !== this.lastOverlayFrame
+            && (this.masks?.length || this.whiskers?.length || this.debugFaces?.length))) {
+          this.lastOverlayFrame = frame;
           this.callbacks.onMasksUpdated(false);
         }
       }
@@ -496,12 +485,12 @@ export class VideoMediaTarget extends MediaTarget {
    * Captures and analyzes the current video frame when throttling and readiness conditions are met.
    * Feeds TemporalIrisSmoother, IrisMotionPredictor, and SyncedVideoBuffer with exact timestamps.
    */
-  async sampleCurrentFrameIfDue(capturedAt = performance.now()) {
+  async sampleCurrentFrameIfDue(capturedAt = performance.now(), sizeChecked = false) {
     if (this.isDisposed || this.isProtected || this.isAnalyzing || !this.isVisible) return;
-    if (this.element.seeking || this.element.readyState < 2 || !this.hasAnalyzableSize()) return;
+    if (this.element.seeking || this.element.readyState < 2 || (!sizeChecked && !this.hasAnalyzableSize())) return;
 
     const intervalMs = this.callbacks.getSettings().videoIntervalMs ?? 16;
-    if (capturedAt - this.lastInferenceAt < intervalMs) return;
+    if (capturedAt - this.lastInferenceAt + 0.5 < intervalMs) return;
 
     const generation = this.generation;
     this.isAnalyzing = true;
@@ -520,11 +509,13 @@ export class VideoMediaTarget extends MediaTarget {
       });
       const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await Promise.race([analysis, timeout]);
       if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
-        if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
-        const nowDone = performance.now();
-        const smoothed = this.smoother.update(masks, nowDone);
-        const smoothedWhiskers = this.smoother.updateWhiskers(whiskers, nowDone);
-        this.videoBuffer.attachAnalysisResult(capturedAt, smoothed, debugFaces, smoothedWhiskers);
+        // Delayed playback can see both sides of a sample. Feeding it the live
+        // predictor's trailing average would make every overlay follow the face late.
+        const eyesHidden = !masks.length && femaleFaceCount > 0;
+        this.videoBuffer.attachAnalysisResult(capturedAt, masks, debugFaces, whiskers, eyesHidden);
+        const delayed = this.isBufferRenderingActive || this.activeExternalOverlay?.isSmoothFrames;
+        const smoothed = delayed ? masks : this.smoother.update(masks, capturedAt, eyesHidden);
+        const smoothedWhiskers = delayed ? whiskers : this.smoother.updateWhiskers(whiskers, capturedAt);
         this.motionPredictor.updateSample(smoothed, capturedAt);
         this.motionPredictor.updateWhiskerSample(smoothedWhiskers, capturedAt);
         this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces, smoothedWhiskers);

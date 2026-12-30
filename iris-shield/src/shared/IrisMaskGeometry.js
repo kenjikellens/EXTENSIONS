@@ -23,7 +23,8 @@ export class IrisMaskGeometry {
    * Creates an IrisMaskGeometry value object with normalized geometry, lighting, sclera tone, and eyelid polygon.
    * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
    */
-  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], glint, eyelidPolygon = [] }) {
+  constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], glint, side = null, eyelidPolygon = [] }) {
+    this.side = side;
     this.cx = cx;
     this.cy = cy;
     this.rx = rx;
@@ -34,7 +35,7 @@ export class IrisMaskGeometry {
       ? scleraRgb.map((v) => Math.min(255, Math.max(0, Math.round(Number(v) || 0))))
       : [228, 224, 220];
     this.glint = Number.isFinite(glint?.x) && Number.isFinite(glint?.y)
-      && Math.hypot(glint.x, glint.y) <= 0.8 && glint.strength >= 0 && glint.strength <= 1
+      && Math.hypot(glint.x, glint.y) <= 0.8 && Number.isFinite(glint.strength) && glint.strength >= 0 && glint.strength <= 1
       ? glint : IrisMaskGeometry.DEFAULT_GLINT;
     this.eyelidPolygon = eyelidPolygon;
   }
@@ -92,7 +93,7 @@ export class IrisMaskGeometry {
           ? Math.max(0.46, Math.min(1.0, Math.cos(yawRad * 0.85)))
           : Math.max(0.52, widthRatioScale);
 
-        return IrisMaskGeometry.fromEyeAnnotations(
+        const mask = IrisMaskGeometry.fromEyeAnnotations(
           spec.iris,
           spec.upper,
           spec.lower,
@@ -100,6 +101,8 @@ export class IrisMaskGeometry {
           frameHeight,
           { irisScale, irisRoundness, clipToEyelids, eyelidMargin, yawScale, precomputedPose: spec.pose },
         );
+        if (mask) mask.side = idx === 0 ? 'left' : 'right';
+        return mask;
       })
       .filter(Boolean);
   }
@@ -345,6 +348,7 @@ export class IrisMaskGeometry {
    */
   toPlainObject() {
     return {
+      side: this.side,
       cx: this.cx,
       cy: this.cy,
       rx: this.rx,

@@ -203,3 +203,33 @@ test('ExtensionSettings validates whiskerScale bounds and WhiskerRenderer trims 
   assert.equal(ex, 50);
   assert.equal(ey, -10);
 });
+
+test('a covered strand stays in its own row and cheek brightness is local', async () => {
+  const { WhiskerSkinVisibility } = await import('../src/offscreen/WhiskerSkinVisibility.js');
+  const face = { box: [100, 100, 400, 400] };
+  const geometry = WhiskerGeometry.fromFaceResult(face, 640, 640);
+  const count = WhiskerSkinVisibility.SAMPLES_PER_STROKE;
+  const ctx = {
+    canvas: {}, drawImage() {}, clearRect() {},
+    getImageData() {
+      const data = new Uint8ClampedArray(this.canvas.width * 4);
+      for (let i = 0; i < this.canvas.width; i++) {
+        const lum = i < 4 ? 160 : i < 4 + count ? 20 : i < 4 + 3 * count ? 125 : 195;
+        data.set([lum, lum, lum, 255], i * 4);
+      }
+      return { data };
+    },
+  };
+  const result = new WhiskerSkinVisibility().evaluateFaceWhiskers(ctx, {}, face, geometry, 640, 640);
+  assert.deepEqual(result.cheeks[0].strokes.map(s => s.visibleReach), [0, 1, 1]);
+  const mid = WhiskerGeometry.interpolatePair(geometry, result, 0.5);
+  assert.deepEqual(mid.cheeks[0].strokes.map(s => s.visibleReach), [0.5, 1, 1]);
+  assert.ok(mid.cheeks[0].light < mid.cheeks[1].light);
+});
+
+test('steep far cheek stays aligned with the face instead of pointing up to the ear', () => {
+  const rows = WhiskerGeometry.buildSymmetricFanPairs([10, 100], [26, 75], [0, -1], 1);
+  const [a, b] = rows[1];
+  assert.ok(b[0] > a[0]);
+  assert.ok(Math.abs(b[1] - a[1]) < (b[0] - a[0]) * 0.25);
+});

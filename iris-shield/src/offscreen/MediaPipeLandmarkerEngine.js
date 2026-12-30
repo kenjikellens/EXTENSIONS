@@ -35,7 +35,8 @@ export class MediaPipeLandmarkerEngine {
     this.initPromises = { IMAGE: null, VIDEO: null };
     this.requestedBackend = 'auto';
     this.activeBackend = 'stand-by';
-    this.currentConfidence = 0.25;
+    this.backends = new WeakMap();
+    this.confidences = new WeakMap();
     this.lastVideoTimestampMs = 0;
     this.activeVideoMediaId = null;
     this.lastVideoFrameAt = 0;
@@ -43,7 +44,7 @@ export class MediaPipeLandmarkerEngine {
 
   /**
    * Loads local WASM files and face_landmarker.task for the requested running mode ('IMAGE' or 'VIDEO').
-   * Tries GPU delegate first with automatic CPU fallback and updates confidence thresholds only when changed.
+   * In auto mode reserve GPU capacity for playback and compositing when tracking video.
    */
   async initialize(preferredBackend = 'auto', minConfidence = 0.25, runningMode = 'IMAGE') {
     const mode = runningMode === 'VIDEO' ? 'VIDEO' : 'IMAGE';
@@ -65,15 +66,15 @@ export class MediaPipeLandmarkerEngine {
       return instance;
     }
 
-    this.currentConfidence = minConfidence;
     this.initPromises[mode] = (async () => {
       if (normalizedBackend === 'cpu') {
         return this.createLandmarker('CPU', minConfidence, mode);
       }
+      const cpuFirst = normalizedBackend === 'auto' && mode === 'VIDEO';
       try {
-        return await this.createLandmarker('GPU', minConfidence, mode);
+        return await this.createLandmarker(cpuFirst ? 'CPU' : 'GPU', minConfidence, mode);
       } catch {
-        return await this.createLandmarker('CPU', minConfidence, mode);
+        return this.createLandmarker(cpuFirst ? 'GPU' : 'CPU', minConfidence, mode);
       }
     })();
 
@@ -110,6 +111,8 @@ export class MediaPipeLandmarkerEngine {
       outputFacialTransformationMatrixes: true,
     });
     this.activeBackend = delegate === 'GPU' ? 'mediapipe-gpu' : 'mediapipe-cpu';
+    this.backends.set(instance, this.activeBackend);
+    this.confidences.set(instance, minConfidence);
     return instance;
   }
 
@@ -120,13 +123,14 @@ export class MediaPipeLandmarkerEngine {
   async syncConfidence(landmarker, minConfidence) {
     if (!landmarker) return;
     const clamped = Math.min(0.95, Math.max(0.05, Number(minConfidence) || 0.25));
-    if (Math.abs(clamped - this.currentConfidence) < 0.01) return;
-    this.currentConfidence = clamped;
+    this.activeBackend = this.backends.get(landmarker) ?? this.activeBackend;
+    if (Math.abs(clamped - this.confidences.get(landmarker)) < 0.01) return;
     await landmarker.setOptions({
       minFaceDetectionConfidence: clamped,
       minFacePresenceConfidence: clamped,
       minTrackingConfidence: clamped,
     });
+    this.confidences.set(landmarker, clamped);
   }
 
   /**

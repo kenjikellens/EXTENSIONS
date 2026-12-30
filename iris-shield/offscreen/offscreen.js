@@ -272,6 +272,16 @@ var FemaleFaceFilter = class _FemaleFaceFilter {
 
 // src/shared/IrisMaskGeometry.js
 var IrisMaskGeometry = class _IrisMaskGeometry {
+  static DEFAULT_GLINT = Object.freeze({ x: -0.29, y: -0.32, strength: 0.2 });
+  static blendGlint(a10, b8, t11) {
+    const from = a10 ?? _IrisMaskGeometry.DEFAULT_GLINT;
+    const to2 = b8 ?? _IrisMaskGeometry.DEFAULT_GLINT;
+    return {
+      x: from.x + (to2.x - from.x) * t11,
+      y: from.y + (to2.y - from.y) * t11,
+      strength: from.strength + (to2.strength - from.strength) * t11
+    };
+  }
   static MIN_RADIUS_RATIO = 2e-3;
   static DEFAULT_IRIS_SCALE = 1.08;
   static MIN_EYE_OPENNESS = 0.11;
@@ -280,7 +290,8 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
    * Creates an IrisMaskGeometry value object with normalized geometry, lighting, sclera tone, and eyelid polygon.
    * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
    */
-  constructor({ cx: cx2, cy: cy2, rx: rx2, ry: ry2, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], eyelidPolygon = [] }) {
+  constructor({ cx: cx2, cy: cy2, rx: rx2, ry: ry2, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], glint, side = null, eyelidPolygon = [] }) {
+    this.side = side;
     this.cx = cx2;
     this.cy = cy2;
     this.rx = rx2;
@@ -288,6 +299,7 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
     this.rotationRad = Number.isFinite(rotationRad) ? rotationRad : 0;
     this.ambientLight = Number.isFinite(ambientLight) ? Math.min(1, Math.max(0.15, ambientLight)) : 0.65;
     this.scleraRgb = Array.isArray(scleraRgb) && scleraRgb.length === 3 ? scleraRgb.map((v10) => Math.min(255, Math.max(0, Math.round(Number(v10) || 0)))) : [228, 224, 220];
+    this.glint = Number.isFinite(glint?.x) && Number.isFinite(glint?.y) && Math.hypot(glint.x, glint.y) <= 0.8 && Number.isFinite(glint.strength) && glint.strength >= 0 && glint.strength <= 1 ? glint : _IrisMaskGeometry.DEFAULT_GLINT;
     this.eyelidPolygon = eyelidPolygon;
   }
   /**
@@ -331,7 +343,7 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
       }
       const widthRatioScale = otherW > 0 && spec.pose ? Math.min(1, spec.pose.eyeW / otherW) : 1;
       const yawScale = yawRad > 0.05 ? Math.max(0.46, Math.min(1, Math.cos(yawRad * 0.85))) : Math.max(0.52, widthRatioScale);
-      return _IrisMaskGeometry.fromEyeAnnotations(
+      const mask2 = _IrisMaskGeometry.fromEyeAnnotations(
         spec.iris,
         spec.upper,
         spec.lower,
@@ -339,6 +351,8 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
         frameHeight,
         { irisScale, irisRoundness, clipToEyelids, eyelidMargin, yawScale, precomputedPose: spec.pose }
       );
+      if (mask2) mask2.side = idx === 0 ? "left" : "right";
+      return mask2;
     }).filter(Boolean);
   }
   /**
@@ -536,6 +550,7 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
       rotationRad: this.rotationRad,
       ambientLight: this.ambientLight,
       scleraRgb: this.scleraRgb,
+      glint: this.glint,
       clipPolygon: this.eyelidPolygon.map(([nx2, ny2]) => [x8 + nx2 * width, y10 + ny2 * height])
     };
   }
@@ -545,6 +560,7 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
    */
   toPlainObject() {
     return {
+      side: this.side,
       cx: this.cx,
       cy: this.cy,
       rx: this.rx,
@@ -552,6 +568,7 @@ var IrisMaskGeometry = class _IrisMaskGeometry {
       rotationRad: this.rotationRad,
       ambientLight: this.ambientLight,
       scleraRgb: this.scleraRgb,
+      glint: this.glint,
       eyelidPolygon: this.eyelidPolygon
     };
   }
@@ -52737,14 +52754,15 @@ var MediaPipeLandmarkerEngine = class _MediaPipeLandmarkerEngine {
     this.initPromises = { IMAGE: null, VIDEO: null };
     this.requestedBackend = "auto";
     this.activeBackend = "stand-by";
-    this.currentConfidence = 0.25;
+    this.backends = /* @__PURE__ */ new WeakMap();
+    this.confidences = /* @__PURE__ */ new WeakMap();
     this.lastVideoTimestampMs = 0;
     this.activeVideoMediaId = null;
     this.lastVideoFrameAt = 0;
   }
   /**
    * Loads local WASM files and face_landmarker.task for the requested running mode ('IMAGE' or 'VIDEO').
-   * Tries GPU delegate first with automatic CPU fallback and updates confidence thresholds only when changed.
+   * In auto mode reserve GPU capacity for playback and compositing when tracking video.
    */
   async initialize(preferredBackend = "auto", minConfidence2 = 0.25, runningMode = "IMAGE") {
     const mode = runningMode === "VIDEO" ? "VIDEO" : "IMAGE";
@@ -52763,15 +52781,15 @@ var MediaPipeLandmarkerEngine = class _MediaPipeLandmarkerEngine {
       await this.syncConfidence(instance, minConfidence2);
       return instance;
     }
-    this.currentConfidence = minConfidence2;
     this.initPromises[mode] = (async () => {
       if (normalizedBackend === "cpu") {
         return this.createLandmarker("CPU", minConfidence2, mode);
       }
+      const cpuFirst = normalizedBackend === "auto" && mode === "VIDEO";
       try {
-        return await this.createLandmarker("GPU", minConfidence2, mode);
+        return await this.createLandmarker(cpuFirst ? "CPU" : "GPU", minConfidence2, mode);
       } catch {
-        return await this.createLandmarker("CPU", minConfidence2, mode);
+        return this.createLandmarker(cpuFirst ? "GPU" : "CPU", minConfidence2, mode);
       }
     })();
     try {
@@ -52806,6 +52824,8 @@ var MediaPipeLandmarkerEngine = class _MediaPipeLandmarkerEngine {
       outputFacialTransformationMatrixes: true
     });
     this.activeBackend = delegate === "GPU" ? "mediapipe-gpu" : "mediapipe-cpu";
+    this.backends.set(instance, this.activeBackend);
+    this.confidences.set(instance, minConfidence2);
     return instance;
   }
   /**
@@ -52815,13 +52835,14 @@ var MediaPipeLandmarkerEngine = class _MediaPipeLandmarkerEngine {
   async syncConfidence(landmarker, minConfidence2) {
     if (!landmarker) return;
     const clamped = Math.min(0.95, Math.max(0.05, Number(minConfidence2) || 0.25));
-    if (Math.abs(clamped - this.currentConfidence) < 0.01) return;
-    this.currentConfidence = clamped;
+    this.activeBackend = this.backends.get(landmarker) ?? this.activeBackend;
+    if (Math.abs(clamped - this.confidences.get(landmarker)) < 0.01) return;
     await landmarker.setOptions({
       minFaceDetectionConfidence: clamped,
       minFacePresenceConfidence: clamped,
       minTrackingConfidence: clamped
     });
+    this.confidences.set(landmarker, clamped);
   }
   /**
    * Detects 478-point face meshes using temporal VIDEO tracking for single active video streams or IMAGE mode.
@@ -52876,8 +52897,8 @@ var ImageFrameDecoder = class _ImageFrameDecoder {
       const scale2 = Math.min(1, bound / Math.max(bitmap.width, bitmap.height));
       const width = Math.max(1, Math.round(bitmap.width * scale2));
       const height = Math.max(1, Math.round(bitmap.height * scale2));
-      this.canvas.width = width;
-      this.canvas.height = height;
+      if (this.canvas.width !== width) this.canvas.width = width;
+      if (this.canvas.height !== height) this.canvas.height = height;
       this.context.clearRect(0, 0, width, height);
       this.context.drawImage(bitmap, 0, 0, width, height);
       return { canvas: this.canvas, width, height };
@@ -53004,18 +53025,19 @@ var VideoGenderTracker = class _VideoGenderTracker {
 
 // src/offscreen/EyeLightingSampler.js
 var EyeLightingSampler = class _EyeLightingSampler {
-  static SAMPLE_SIZE = 8;
+  static SAMPLE_WIDTH = 32;
+  static SAMPLE_HEIGHT = 16;
   static DEFAULT_LIGHT = 0.65;
   static DEFAULT_SCLERA = [228, 224, 220];
   /**
-   * Initializes a tiny reusable 8x8 scratch canvas for fast zero-stall luminance and sclera readbacks.
+   * Initializes a tiny reusable 32x16 scratch canvas for fast zero-stall luminance and sclera readbacks.
    * Defers canvas allocation cleanly when running outside a browser DOM environment.
    */
   constructor() {
     this.canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
     if (this.canvas) {
-      this.canvas.width = _EyeLightingSampler.SAMPLE_SIZE;
-      this.canvas.height = _EyeLightingSampler.SAMPLE_SIZE;
+      this.canvas.width = _EyeLightingSampler.SAMPLE_WIDTH;
+      this.canvas.height = _EyeLightingSampler.SAMPLE_HEIGHT;
       this.context = this.canvas.getContext("2d", { willReadFrequently: true });
     } else {
       this.context = null;
@@ -53040,62 +53062,114 @@ var EyeLightingSampler = class _EyeLightingSampler {
     if (!this.context || !sourceCanvas || !mask2 || !frameWidth || !frameHeight) {
       return fallback;
     }
-    const rxPx = Math.max(4, mask2.rx * frameWidth);
-    const ryPx = Math.max(3, mask2.ry * frameHeight);
-    let halfW = rxPx * 1.7;
-    if (Array.isArray(mask2.eyelidPolygon) && mask2.eyelidPolygon.length >= 4) {
-      let minX = 1;
-      let maxX = 0;
-      for (const [px2] of mask2.eyelidPolygon) {
-        if (px2 < minX) minX = px2;
-        if (px2 > maxX) maxX = px2;
-      }
-      const lidHalfW = (maxX - minX) * frameWidth * 0.45;
-      halfW = Math.min(rxPx * 1.9, Math.max(rxPx * 1.25, lidHalfW));
-    }
-    const halfH = Math.max(3, ryPx * 0.85);
-    const cxPx = mask2.cx * frameWidth;
-    const cyPx = mask2.cy * frameHeight;
-    const sx2 = Math.max(0, Math.floor(cxPx - halfW));
-    const sy2 = Math.max(0, Math.floor(cyPx - halfH));
-    const sw2 = Math.max(2, Math.min(frameWidth - sx2, Math.ceil(halfW * 2)));
-    const sh3 = Math.max(2, Math.min(frameHeight - sy2, Math.ceil(halfH * 2)));
+    const rxPx = mask2.rx * frameWidth;
+    const ryPx = mask2.ry * frameHeight;
+    if (rxPx < 1 || ryPx < 1) return fallback;
+    const w10 = _EyeLightingSampler.SAMPLE_WIDTH;
+    const h8 = _EyeLightingSampler.SAMPLE_HEIGHT;
+    const angle = mask2.rotationRad || 0;
     try {
-      const size2 = _EyeLightingSampler.SAMPLE_SIZE;
-      this.context.clearRect(0, 0, size2, size2);
-      this.context.drawImage(sourceCanvas, sx2, sy2, sw2, sh3, 0, 0, size2, size2);
-      const { data } = this.context.getImageData(0, 0, size2, size2);
+      const ctx = this.context;
+      ctx.clearRect(0, 0, w10, h8);
+      ctx.save();
+      try {
+        ctx.translate(w10 / 2, h8 / 2);
+        ctx.scale(8 / rxPx, 8 / ryPx);
+        ctx.rotate(-angle);
+        const pad = Math.ceil(Math.hypot(2 * rxPx, ryPx)) + 1;
+        ctx.drawImage(
+          sourceCanvas,
+          mask2.cx * frameWidth - pad,
+          mask2.cy * frameHeight - pad,
+          2 * pad,
+          2 * pad,
+          -pad,
+          -pad,
+          2 * pad,
+          2 * pad
+        );
+      } finally {
+        ctx.restore();
+      }
+      const { data } = ctx.getImageData(0, 0, w10, h8);
+      const luminance = this.luminance ??= new Float32Array(w10 * h8);
+      let valid = 0;
       let lumaSum = 0;
       const flankSamples = [];
       const count2 = data.length / 4;
       for (let idx = 0; idx < count2; idx++) {
         const p8 = idx * 4;
+        if (data[p8 + 3] < 200) {
+          luminance[idx] = 0;
+          continue;
+        }
+        valid++;
         const r16 = data[p8];
         const g8 = data[p8 + 1];
         const b8 = data[p8 + 2];
         const luma = (0.299 * r16 + 0.587 * g8 + 0.114 * b8) / 255;
         lumaSum += luma;
-        const col = idx % size2;
-        const row = Math.floor(idx / size2);
-        const isScleraFlank = (col === 1 || col === 2 || col === size2 - 3 || col === size2 - 2) && row >= 2 && row <= size2 - 3;
+        luminance[idx] = luma;
+        const col = idx % w10;
+        const row = Math.floor(idx / w10);
+        const isScleraFlank = (col < 8 || col >= 24) && row >= 5 && row < 11;
         if (isScleraFlank) {
           const chroma = (Math.max(r16, g8, b8) - Math.min(r16, g8, b8)) / 255;
           const whiteness = luma - chroma * 0.85;
           flankSamples.push({ whiteness, r: r16, g: g8, b: b8 });
         }
       }
-      const ambientLight = Math.min(1, Math.max(0.15, Math.round(lumaSum / Math.max(1, count2) * 100) / 100));
+      if (!valid) return fallback;
+      const ambientLight = Math.min(1, Math.max(0.15, Math.round(lumaSum / valid * 100) / 100));
       flankSamples.sort((a10, b8) => b8.whiteness - a10.whiteness);
       const topFlanks = flankSamples.slice(0, Math.max(2, Math.ceil(flankSamples.length * 0.35)));
-      const scleraRgb = topFlanks.length > 0 ? [
+      const sampledRgb = topFlanks.length > 0 ? [
         Math.round(topFlanks.reduce((s10, c8) => s10 + c8.r, 0) / topFlanks.length),
         Math.round(topFlanks.reduce((s10, c8) => s10 + c8.g, 0) / topFlanks.length),
         Math.round(topFlanks.reduce((s10, c8) => s10 + c8.b, 0) / topFlanks.length)
       ] : [..._EyeLightingSampler.DEFAULT_SCLERA];
-      return { ambientLight, scleraRgb };
+      const brightest = Math.max(...sampledRgb);
+      const tint = Math.min(1, 16 / Math.max(1, brightest - Math.min(...sampledRgb)));
+      const scleraRgb = sampledRgb.map((channel) => Math.round(brightest + (channel - brightest) * tint));
+      const glint = Math.min(rxPx, ryPx) >= 5 && valid === count2 ? _EyeLightingSampler.findGlint(luminance) : null;
+      return { ambientLight, scleraRgb, glint };
     } catch {
       return fallback;
     }
+  }
+  // Prefer a compact bright peak surrounded by darker iris in all four directions.
+  // A broad bright edge (sclera or skin) should not move the reflection.
+  static findGlint(luma) {
+    const w10 = _EyeLightingSampler.SAMPLE_WIDTH;
+    let best = 0.13;
+    let peak = -1;
+    for (let y10 = 3; y10 < 13; y10++) {
+      for (let x8 = 11; x8 < 21; x8++) {
+        if ((x8 - 15.5) ** 2 + (y10 - 7.5) ** 2 > 29) continue;
+        const i10 = y10 * w10 + x8;
+        if (luma[i10] < 0.46) continue;
+        const contrast = luma[i10] - Math.max(luma[i10 - 3], luma[i10 + 3], luma[i10 - 3 * w10], luma[i10 + 3 * w10]);
+        if (contrast > best) {
+          best = contrast;
+          peak = i10;
+        }
+      }
+    }
+    if (peak < 0) return null;
+    let sx2 = 0, sy2 = 0, sum = 0;
+    for (let dy2 = -1; dy2 <= 1; dy2++) {
+      for (let dx2 = -1; dx2 <= 1; dx2++) {
+        const weight = Math.max(0, luma[peak + dy2 * w10 + dx2] - (luma[peak] - best));
+        sx2 += dx2 * weight;
+        sy2 += dy2 * weight;
+        sum += weight;
+      }
+    }
+    return {
+      x: (peak % w10 + sx2 / sum - 15.5) / 8,
+      y: (Math.floor(peak / w10) + sy2 / sum - 7.5) / 8,
+      strength: Math.min(1, best * 1.35)
+    };
   }
 };
 
@@ -53291,9 +53365,9 @@ var WhiskerGeometry = class _WhiskerGeometry {
   static MIN_CHEEK_SPAN_PX = 6;
   static DEFAULT_THICKNESS_RATIO = 0.0135;
   static DEFAULT_WHISKER_SCALE = 0.9;
-  static OUTER_REACH_BASE = 0.54;
+  static OUTER_REACH_BASE = 0.64;
   static INNER_OFFSET_RATIO = 0.04;
-  static FAN_STEP_RAD = 15 * Math.PI / 180;
+  static FAN_STEP_RAD = 13 * Math.PI / 180;
   /**
    * Creates a WhiskerGeometry instance holding cheek groups of normalized quadratic strokes and ambient light.
    * Coordinates stay resolution-independent for seamless rendering across DOM resizes and buffered canvases.
@@ -53363,20 +53437,24 @@ var WhiskerGeometry = class _WhiskerGeometry {
     const baseDy = outerAnchor[1] - origin[1];
     const baseLen = Math.hypot(baseDx, baseDy);
     if (baseLen < _WhiskerGeometry.MIN_CHEEK_SPAN_PX) return [];
+    const rise = Math.max(-0.15, Math.min(0.15, (baseDx * upDir[0] + baseDy * upDir[1]) / baseLen * 0.38));
+    const across = sideSign * Math.sqrt(1 - rise * rise);
+    const axisX = baseLen * (-upDir[1] * across + upDir[0] * rise);
+    const axisY = baseLen * (upDir[0] * across + upDir[1] * rise);
     const centerTiltRad = -sideSign * (4 * Math.PI / 180);
     const step = _WhiskerGeometry.FAN_STEP_RAD;
     const rows = [
-      { startUpOffset: 0.055, angle: centerTiltRad - sideSign * step, lengthMult: 0.94, arch: 0.085 },
-      { startUpOffset: 0, angle: centerTiltRad, lengthMult: 1, arch: 0.06 },
-      { startUpOffset: -0.055, angle: centerTiltRad + sideSign * step, lengthMult: 0.88, arch: 0.035 }
+      { startUpOffset: 0.077, outward: 0.032, angle: centerTiltRad - sideSign * step, lengthMult: 0.9, arch: 0.115 },
+      { startUpOffset: 0, outward: 0, angle: centerTiltRad, lengthMult: 1, arch: 0.085 },
+      { startUpOffset: -0.08, outward: 0.027, angle: centerTiltRad + sideSign * step, lengthMult: 0.81, arch: 0.045 }
     ];
     return rows.map((row) => {
       const cosA = Math.cos(row.angle);
       const sinA = Math.sin(row.angle);
-      const rotX = baseDx * cosA - baseDy * sinA;
-      const rotY = baseDx * sinA + baseDy * cosA;
-      const sx2 = origin[0] + upDir[0] * (baseLen * row.startUpOffset);
-      const sy2 = origin[1] + upDir[1] * (baseLen * row.startUpOffset);
+      const rotX = axisX * cosA - axisY * sinA;
+      const rotY = axisX * sinA + axisY * cosA;
+      const sx2 = origin[0] + baseDx * row.outward + upDir[0] * (baseLen * row.startUpOffset);
+      const sy2 = origin[1] + baseDy * row.outward + upDir[1] * (baseLen * row.startUpOffset);
       const ex2 = sx2 + rotX * row.lengthMult;
       const ey2 = sy2 + rotY * row.lengthMult;
       return [[sx2, sy2], [ex2, ey2], row.arch];
@@ -53422,7 +53500,7 @@ var WhiskerGeometry = class _WhiskerGeometry {
         control: [cx2 / frameWidth, cy2 / frameHeight],
         end: [ex2 / frameWidth, ey2 / frameHeight],
         visibleReach: 1,
-        widthNorm: Math.min(55e-4, Math.max(9e-4, spanPx * _WhiskerGeometry.DEFAULT_THICKNESS_RATIO / Math.max(frameWidth, frameHeight)))
+        widthNorm: Math.min(55e-4, Math.max(48e-5, spanPx * _WhiskerGeometry.DEFAULT_THICKNESS_RATIO / Math.max(frameWidth, frameHeight)))
       });
     }
     if (!strokes.length) return null;
@@ -53518,12 +53596,13 @@ var WhiskerGeometry = class _WhiskerGeometry {
     const scaleBase = Math.max(contentRect.width, contentRect.height);
     return this.cheeks.map((cheek) => ({
       side: cheek.side,
+      light: cheek.light ?? this.ambientLight,
       strokes: cheek.strokes.map((stroke) => ({
         start: [contentRect.x + stroke.start[0] * contentRect.width, contentRect.y + stroke.start[1] * contentRect.height],
         control: [contentRect.x + stroke.control[0] * contentRect.width, contentRect.y + stroke.control[1] * contentRect.height],
         end: [contentRect.x + stroke.end[0] * contentRect.width, contentRect.y + stroke.end[1] * contentRect.height],
         visibleReach: Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1,
-        widthPx: Math.max(0.85, stroke.widthNorm * scaleBase)
+        widthPx: Math.max(1.05, stroke.widthNorm * scaleBase)
       }))
     }));
   }
@@ -53580,6 +53659,7 @@ var WhiskerGeometry = class _WhiskerGeometry {
       }
       mergedCheeks.push({
         side: pCheek.side,
+        light: (pCheek.light ?? prev.ambientLight) * (1 - t11) + (nCheek.light ?? next.ambientLight) * t11,
         centerX: pCheek.centerX + (nCheek.centerX - pCheek.centerX) * t11,
         centerY: pCheek.centerY + (nCheek.centerY - pCheek.centerY) * t11,
         spanNorm: pCheek.spanNorm + (nCheek.spanNorm - pCheek.spanNorm) * t11,
@@ -53707,6 +53787,8 @@ var WhiskerSkinVisibility = class _WhiskerSkinVisibility {
       const updatedCheeks = [];
       for (const cheek of geometry.cheeks) {
         const updatedStrokes = [];
+        let lightSum = 0;
+        let samples = 0;
         for (const stroke of cheek.strokes) {
           const offset = cursor;
           cursor += _WhiskerSkinVisibility.SAMPLES_PER_STROKE;
@@ -53716,13 +53798,17 @@ var WhiskerSkinVisibility = class _WhiskerSkinVisibility {
             _WhiskerSkinVisibility.SAMPLES_PER_STROKE,
             refSkin
           );
-          if (visibleReach >= 0.3) {
-            updatedStrokes.push({ ...stroke, visibleReach });
+          updatedStrokes.push({ ...stroke, visibleReach: visibleReach >= 0.3 ? visibleReach : 0 });
+          if (visibleReach < 0.3) continue;
+          for (let i10 = 0; i10 <= visibleReach * (_WhiskerSkinVisibility.SAMPLES_PER_STROKE - 1); i10++) {
+            const p8 = (offset + i10) * 4;
+            if (data[p8 + 3] < 200) continue;
+            lightSum += 0.299 * data[p8] + 0.587 * data[p8 + 1] + 0.114 * data[p8 + 2];
+            samples++;
           }
         }
-        if (updatedStrokes.length > 0) {
-          updatedCheeks.push({ ...cheek, strokes: updatedStrokes });
-        }
+        const light = samples ? lightSum / (255 * samples) : geometry.ambientLight;
+        updatedCheeks.push({ ...cheek, light, strokes: updatedStrokes });
       }
       if (!updatedCheeks.length) return null;
       return new WhiskerGeometry({ cheeks: updatedCheeks, ambientLight: geometry.ambientLight });
@@ -53978,6 +54064,7 @@ var OffscreenAnalyzer = class {
       const appearance = this.lightingSampler.sampleEyeAppearance(canvas3, geometry, width, height);
       geometry.ambientLight = appearance.ambientLight;
       geometry.scleraRgb = appearance.scleraRgb;
+      geometry.glint = appearance.glint ?? geometry.glint;
       return geometry.toPlainObject();
     });
     const avgLight = masks.length ? masks.reduce((sum, item) => sum + (item.ambientLight ?? 0.65), 0) / masks.length : 0.65;

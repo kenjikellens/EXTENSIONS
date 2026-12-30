@@ -29,8 +29,8 @@ export class ImageFrameDecoder {
       const scale = Math.min(1, bound / Math.max(bitmap.width, bitmap.height));
       const width = Math.max(1, Math.round(bitmap.width * scale));
       const height = Math.max(1, Math.round(bitmap.height * scale));
-      this.canvas.width = width;
-      this.canvas.height = height;
+      if (this.canvas.width !== width) this.canvas.width = width;
+      if (this.canvas.height !== height) this.canvas.height = height;
       this.context.clearRect(0, 0, width, height);
       this.context.drawImage(bitmap, 0, 0, width, height);
       return { canvas: this.canvas, width, height };

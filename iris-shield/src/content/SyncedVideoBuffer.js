@@ -88,16 +88,70 @@ export class SyncedVideoBuffer {
    * Records a completed AI inference sample in chronological history for per-frame interpolation.
    * Trims old history entries beyond MAX_HISTORY_SAMPLES to keep memory constant.
    */
-  attachAnalysisResult(capturedAt, masks, debugFaces = [], whiskers = []) {
-    this.analyzedHistory.push({
-      capturedAt,
-      masks: masks ?? [],
-      debugFaces: debugFaces ?? [],
-      whiskers: whiskers ?? [],
-    });
-    this.analyzedHistory.sort((a, b) => a.capturedAt - b.capturedAt);
-    while (this.analyzedHistory.length > SyncedVideoBuffer.MAX_HISTORY_SAMPLES) {
-      this.analyzedHistory.shift();
+  attachAnalysisResult(capturedAt, masks, debugFaces = [], whiskers = [], eyesHidden = false) {
+    const history = this.analyzedHistory;
+    const sample = { capturedAt, masks: masks ?? [], debugFaces: debugFaces ?? [], whiskers: whiskers ?? [], eyesHidden };
+    const previous = history.at(-1);
+    history.push(sample);
+    if (previous && capturedAt < previous.capturedAt) {
+      history.sort((a, b) => a.capturedAt - b.capturedAt);
+    } else if (history.length >= 3) {
+      this.stabilizeMiddle(history.at(-3), previous, sample);
+    }
+    if (history.length > SyncedVideoBuffer.MAX_HISTORY_SAMPLES) history.shift();
+  }
+
+  // A time-weighted centered filter preserves constant motion even when inference
+  // intervals differ. Only correct noise within a small fraction of an eye/cheek.
+  stabilizeMiddle(left, middle, right) {
+    const span = right.capturedAt - left.capturedAt;
+    if (span <= 0 || span > 260) return;
+    const t = (middle.capturedAt - left.capturedAt) / span;
+    if (t <= 0 || t >= 1) return;
+    const prev = left.raw ?? left;
+    middle.raw = { masks: middle.masks, whiskers: middle.whiskers };
+    if (prev.masks.length && middle.masks.length && right.masks.length) {
+      const earlier = matchEyes(middle.masks, prev.masks, 0.12);
+      const later = matchEyes(middle.masks, right.masks, 0.12);
+      middle.masks = middle.masks.map(eye => {
+        const a = earlier.get(eye), b = later.get(eye);
+        if (!a || !b || !eye.rx || !eye.ry) return eye;
+        const x = a.cx + (b.cx - a.cx) * t;
+        const y = a.cy + (b.cy - a.cy) * t;
+        const delta = Math.hypot((eye.cx - x) / eye.rx, (eye.cy - y) / eye.ry);
+        if (delta >= 0.45 || Math.abs(a.rx - b.rx) > eye.rx * 0.45) return eye;
+        const trend = this.blendEye(a, b, t);
+        const weight = 0.52 * (1 - (delta / 0.45) ** 2);
+        return this.blendEye(eye, trend, weight);
+      });
+    }
+    if (prev.whiskers.length && middle.whiskers.length && right.whiskers.length) {
+      const trend = WhiskerGeometry.interpolateList(prev.whiskers, right.whiskers, t);
+      middle.whiskers = middle.whiskers.map(face => {
+        const [x, y] = face.getCentroid();
+        const scale = Math.max(...face.cheeks.map(c => c.spanNorm));
+        let best, distance = scale * 0.045;
+        for (const candidate of trend) {
+          const [u, v] = candidate.getCentroid();
+          const d = Math.hypot(x - u, y - v);
+          if (d < distance) {
+            distance = d;
+            best = candidate;
+          }
+        }
+        if (!best || best.cheeks.length !== face.cheeks.length) return face;
+        const weight = 0.52 * (1 - (distance / (scale * 0.045)) ** 2);
+        const result = WhiskerGeometry.interpolatePair(face, best, weight);
+        // Keep the measured hair boundary even if adjacent frames are unobscured.
+        for (const cheek of result.cheeks) {
+          const original = face.cheeks.find(c => c.side === cheek.side);
+          if (!original || original.strokes.length !== cheek.strokes.length) return face;
+          cheek.strokes.forEach((stroke, i) => {
+            stroke.visibleReach = Math.min(stroke.visibleReach, original.strokes[i].visibleReach ?? 1);
+          });
+        }
+        return result;
+      });
     }
   }
 
@@ -119,6 +173,7 @@ export class SyncedVideoBuffer {
     debugShowEyes = true,
     debugShowIrises = true,
     debugHideMasks = false,
+    motionPredictor = null,
     renderDimension = 0,
   } = {}) {
     const targetTime = now - delayMs;
@@ -132,7 +187,6 @@ export class SyncedVideoBuffer {
     }
 
     this.ensureCanvasOverlay();
-    this.syncCanvasLayout();
 
     const maxRenderDim = renderDimension === 0 ? 2560 : Math.max(360, Number(renderDimension) || 1920);
     const scale = Math.min(1, maxRenderDim / Math.max(entry.width, entry.height));
@@ -150,11 +204,16 @@ export class SyncedVideoBuffer {
       this.hideCanvas();
       return false;
     }
-    if (this.isVisibleOnScreen && entry === this.lastPainted && entry.analysis === latest) return true;
+    if (this.isVisibleOnScreen && entry === this.lastPainted) {
+      // Later samples only refine their immediate predecessor. A completed
+      // bracket can be reused across refreshes without another GPU readback.
+      if (entry.analysis === latest || entry.settled) return true;
+    }
 
+    this.syncCanvasLayout();
     this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
 
-    const { masks, debugFaces, whiskers } = this.getMasksForTimestamp(entry.capturedAt);
+    const { masks, debugFaces, whiskers } = this.getMasksForTimestamp(entry.capturedAt, motionPredictor);
     if (!(debugOverlay && debugHideMasks)) {
       // Reuse the visibility decision when a display refresh repeats this frame.
       if (entry.visibilitySample !== latest || !entry.visibleMasks) {
@@ -185,6 +244,8 @@ export class SyncedVideoBuffer {
     }
 
     entry.analysis = latest;
+    entry.settled = this.analyzedHistory.at(-2)?.capturedAt >= entry.capturedAt
+      && (masks.length > 0 || whiskers.length > 0);
     this.lastPainted = entry;
     this.showCanvas();
     this.pruneConsumedFrames(entry.capturedAt);
@@ -195,9 +256,22 @@ export class SyncedVideoBuffer {
    * Computes smoothly interpolated iris masks, cheek whiskers, and debug faces for any buffered frame timestamp.
    * Bridges brief single-frame misses across adjacent non-empty samples to prevent flicker.
    */
-  getMasksForTimestamp(timestamp) {
+  getMasksForTimestamp(timestamp, predictor = null) {
     const history = this.analyzedHistory;
     if (!history.length) return { masks: [], debugFaces: [], whiskers: [] };
+
+    // If inference is a little behind a short buffer or SmoothFrames, coast
+    // briefly instead of freezing on the last detection until the next arrives.
+    const latest = history.at(-1);
+    const age = timestamp - latest.capturedAt;
+    if (predictor && age > 0 && age <= SyncedVideoBuffer.MAX_CARRY_FORWARD_MS
+        && predictor.capturedAt === latest.capturedAt) {
+      return {
+        masks: predictor.getPredictedMasks(timestamp),
+        whiskers: predictor.getPredictedWhiskers(timestamp),
+        debugFaces: latest.debugFaces,
+      };
+    }
 
     let beforeIdx = -1;
     let afterIdx = -1;
@@ -211,7 +285,7 @@ export class SyncedVideoBuffer {
 
     let before = beforeIdx >= 0 ? history[beforeIdx] : null;
     let after = afterIdx >= 0 ? history[afterIdx] : null;
-    const isEmpty = (sample) => !sample.masks.length && !(sample.whiskers?.length);
+    const isEmpty = (sample) => !sample.eyesHidden && !sample.masks.length && !(sample.whiskers?.length);
 
     if (before && isEmpty(before) && after && isEmpty(after)) {
       const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
@@ -260,6 +334,7 @@ export class SyncedVideoBuffer {
     for (let i = startIdx; i >= 0 && i < this.analyzedHistory.length; i += step) {
       const candidate = this.analyzedHistory[i];
       if (Math.abs(timestamp - candidate.capturedAt) > maxDeltaMs) break;
+      if (candidate.eyesHidden) break;
       if (candidate.masks.length > 0 || (candidate.whiskers?.length ?? 0) > 0) return candidate;
     }
     return null;
@@ -285,25 +360,7 @@ export class SyncedVideoBuffer {
         continue;
       }
 
-      const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === next.eyelidPolygon.length
-        ? prev.eyelidPolygon.map(([px, py], idx) => [
-            px + (next.eyelidPolygon[idx][0] - px) * t,
-            py + (next.eyelidPolygon[idx][1] - py) * t,
-          ])
-        : (t < 0.5 ? prev.eyelidPolygon : next.eyelidPolygon);
-
-      const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((next.scleraRgb[idx] ?? c) - c) * t));
-      interpolated.push(new IrisMaskGeometry({
-        cx: prev.cx + (next.cx - prev.cx) * t,
-        cy: prev.cy + (next.cy - prev.cy) * t,
-        rx: prev.rx + (next.rx - prev.rx) * t,
-        ry: prev.ry + (next.ry - prev.ry) * t,
-        rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
-        ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t,
-        scleraRgb,
-        glint: IrisMaskGeometry.blendGlint(prev.glint, next.glint, t),
-        eyelidPolygon,
-      }));
+      interpolated.push(this.blendEye(prev, next, t));
     }
 
     for (let i = 0; i < nextMasks.length; i++) {
@@ -315,8 +372,31 @@ export class SyncedVideoBuffer {
     return interpolated;
   }
 
+  blendEye(prev, next, t) {
+    const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === next.eyelidPolygon.length
+      ? prev.eyelidPolygon.map(([px, py], idx) => [
+          px + (next.eyelidPolygon[idx][0] - px) * t,
+          py + (next.eyelidPolygon[idx][1] - py) * t,
+        ])
+      : (t < 0.5 ? prev.eyelidPolygon : next.eyelidPolygon);
+
+    const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((next.scleraRgb[idx] ?? c) - c) * t));
+    return new IrisMaskGeometry({
+      side: prev.side ?? next.side,
+      cx: prev.cx + (next.cx - prev.cx) * t,
+      cy: prev.cy + (next.cy - prev.cy) * t,
+      rx: prev.rx + (next.rx - prev.rx) * t,
+      ry: prev.ry + (next.ry - prev.ry) * t,
+      rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
+      ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t,
+      scleraRgb,
+      glint: IrisMaskGeometry.blendGlint(prev.glint, next.glint, t),
+      eyelidPolygon,
+    });
+  }
+
   /**
-   * Selects the buffered frame closest to targetTime without exceeding it when earlier frames exist.
+   * Round to the nearest frame within half a refresh at 60 Hz. Do not jump across gaps.
    * Returns null until the first frame is due.
    */
   pickFrameForTime(targetTime) {
@@ -326,6 +406,8 @@ export class SyncedVideoBuffer {
       if (entry.capturedAt <= targetTime) {
         chosen = entry;
       } else {
+        const ahead = entry.capturedAt - targetTime;
+        if (chosen && ahead <= 8.34 && ahead < targetTime - chosen.capturedAt) return entry;
         break;
       }
     }

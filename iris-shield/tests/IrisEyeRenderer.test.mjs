@@ -179,3 +179,40 @@ test('IrisEyeRenderer draws soft black contact-lens gradient and corneal highlig
     globalThis.document = origDoc;
   }
 });
+
+test('lid shadow follows the tilted eye opening at the iris center', () => {
+  const shape = { cx: 50, cy: 50, ry: 10, rotationRad: Math.PI / 2,
+    clipPolygon: [[54, 30], [54, 70], [42, 70], [42, 30]] };
+  assert.ok(Math.abs(IrisEyeRenderer.upperLidHeight(shape) + 0.4) < 1e-6);
+  assert.equal(IrisEyeRenderer.upperLidHeight({ ...shape, clipPolygon: [] }), -1);
+});
+
+test('eye sampling detects a small reflection and rejects a bright flank', async () => {
+  const { EyeLightingSampler } = await import('../src/offscreen/EyeLightingSampler.js');
+  const w = EyeLightingSampler.SAMPLE_WIDTH;
+  const pixels = new Float32Array(w * EyeLightingSampler.SAMPLE_HEIGHT).fill(0.12);
+  for (let i = 0; i < pixels.length; i++) if (i % w < 13) pixels[i] = 0.85;
+  assert.equal(EyeLightingSampler.findGlint(pixels), null);
+  pixels[6 * w + 18] = 0.95;
+  const glint = EyeLightingSampler.findGlint(pixels);
+  assert.ok(glint.x > 0.25 && glint.y < 0 && glint.strength > 0.8);
+});
+
+test('reflection survives messaging and moves gradually between buffered samples', async () => {
+  const { SyncedVideoBuffer } = await import('../src/content/SyncedVideoBuffer.js');
+  const { TemporalIrisSmoother } = await import('../src/content/TemporalIrisSmoother.js');
+  const mask = x => new IrisMaskGeometry({ cx: 0.5, cy: 0.5, rx: 0.04, ry: 0.04,
+    glint: { x, y: -0.21, strength: 0.6 } });
+  const a = IrisMaskGeometry.fromPlainObject(JSON.parse(JSON.stringify(mask(-0.4).toPlainObject())));
+  const b = mask(0.4);
+  const buffer = new SyncedVideoBuffer();
+  buffer.attachAnalysisResult(100, [a]);
+  buffer.attachAnalysisResult(200, [b]);
+  const mid = buffer.getMasksForTimestamp(150).masks[0];
+  assert.deepEqual(mid.toRenderRectPixels({ x: 0, y: 0, width: 400, height: 300 }).glint,
+    { x: 0, y: -0.21, strength: 0.6 });
+  const smoother = new TemporalIrisSmoother();
+  smoother.update([a], 100);
+  const x = smoother.update([b], 150)[0].glint.x;
+  assert.ok(x > -0.4 && x < 0);
+});

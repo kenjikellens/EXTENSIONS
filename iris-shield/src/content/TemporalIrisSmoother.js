@@ -37,11 +37,11 @@ export class TemporalIrisSmoother {
    * Blends fresh AI-detected masks into the smoothed mask state and applies hold-over hysteresis.
    * Prevents brief single-frame misses or landmark jitter from strobing on video playback.
    */
-  update(freshMasks, now = performance.now()) {
+  update(freshMasks, now = performance.now(), eyesHidden = false) {
     const incoming = Array.isArray(freshMasks) ? freshMasks : [];
 
     if (!incoming.length) {
-      if (this.smoothedMasks.length && now - this.lastUpdatedAt <= TemporalIrisSmoother.HOLD_OVER_MS) {
+      if (!eyesHidden && this.smoothedMasks.length && now - this.lastUpdatedAt <= TemporalIrisSmoother.HOLD_OVER_MS) {
         return this.smoothedMasks;
       }
       this.smoothedMasks = [];
@@ -59,7 +59,8 @@ export class TemporalIrisSmoother {
       const prev = matches.get(mask);
       if (!prev) return mask;
       const jump = Math.hypot(mask.cx - prev.cx, mask.cy - prev.cy);
-      const alpha = jump > TemporalIrisSmoother.SNAP_DISTANCE ? 1.0 : TemporalIrisSmoother.SMOOTH_ALPHA;
+      const movement = Math.hypot((mask.cx - prev.cx) / mask.rx, (mask.cy - prev.cy) / mask.ry);
+      const alpha = jump > TemporalIrisSmoother.SNAP_DISTANCE ? 1 : 0.36 + 0.57 * Math.min(1, movement / 0.4);
       if (alpha >= 1.0) return mask;
 
       const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === mask.eyelidPolygon.length
@@ -71,6 +72,7 @@ export class TemporalIrisSmoother {
 
       const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((mask.scleraRgb[idx] ?? c) - c) * alpha));
       return new IrisMaskGeometry({
+        side: mask.side,
         cx: prev.cx + (mask.cx - prev.cx) * alpha,
         cy: prev.cy + (mask.cy - prev.cy) * alpha,
         rx: prev.rx + (mask.rx - prev.rx) * alpha,

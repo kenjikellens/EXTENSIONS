@@ -6,7 +6,7 @@ import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
  */
 export class IrisMotionPredictor {
   static MAX_LINK_DISTANCE = 0.08;
-  static MAX_LEAD_MS = 180;
+  static MAX_LEAD_MS = 85;
   static MAX_STALE_MS = 320;
   static MAX_SHIFT_RATIO = 0.045;
   static VELOCITY_DAMPING = 0.75;
@@ -52,9 +52,7 @@ export class IrisMotionPredictor {
     const nextVelocities = masks.map((mask) => {
       const prev = matches.get(mask);
       if (!prev) return { vx: 0, vy: 0 };
-      const vx = ((mask.cx - prev.cx) / dt) * IrisMotionPredictor.VELOCITY_DAMPING;
-      const vy = ((mask.cy - prev.cy) / dt) * IrisMotionPredictor.VELOCITY_DAMPING;
-      return { vx, vy };
+      return IrisMotionPredictor.velocity(mask.cx - prev.cx, mask.cy - prev.cy, dt, mask.rx * 0.18);
     });
 
     this.currentMasks = masks;
@@ -86,6 +84,7 @@ export class IrisMotionPredictor {
       if (dx === 0 && dy === 0) return mask;
 
       return new IrisMaskGeometry({
+        side: mask.side,
         cx: mask.cx + dx,
         cy: mask.cy + dy,
         rx: mask.rx,
@@ -130,10 +129,8 @@ export class IrisMotionPredictor {
       if (!best) return { vx: 0, vy: 0 };
       usedPrev.add(best);
       const [px, py] = best.getCentroid();
-      return {
-        vx: ((cx - px) / dt) * IrisMotionPredictor.VELOCITY_DAMPING,
-        vy: ((cy - py) / dt) * IrisMotionPredictor.VELOCITY_DAMPING,
-      };
+      const span = Math.max(...item.cheeks.map(cheek => cheek.spanNorm));
+      return IrisMotionPredictor.velocity(cx - px, cy - py, dt, span * 0.03);
     });
 
     this.currentWhiskers = whiskers;
@@ -161,6 +158,13 @@ export class IrisMotionPredictor {
       const dy = IrisMotionPredictor.clampShift(vel.vy * leadMs);
       return item.shiftBy(dx, dy);
     });
+  }
+
+  // Tiny landmark fluctuations should not be multiplied into visible movement.
+  static velocity(dx, dy, dt, noiseScale) {
+    const confidence = noiseScale > 0 ? Math.min(1, Math.hypot(dx, dy) / noiseScale) : 1;
+    const gain = IrisMotionPredictor.VELOCITY_DAMPING * confidence / dt;
+    return { vx: dx * gain, vy: dy * gain };
   }
 
   /**

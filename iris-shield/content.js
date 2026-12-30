@@ -202,6 +202,16 @@
 
   // src/shared/IrisMaskGeometry.js
   var IrisMaskGeometry = class _IrisMaskGeometry {
+    static DEFAULT_GLINT = Object.freeze({ x: -0.29, y: -0.32, strength: 0.2 });
+    static blendGlint(a, b, t) {
+      const from = a ?? _IrisMaskGeometry.DEFAULT_GLINT;
+      const to = b ?? _IrisMaskGeometry.DEFAULT_GLINT;
+      return {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+        strength: from.strength + (to.strength - from.strength) * t
+      };
+    }
     static MIN_RADIUS_RATIO = 2e-3;
     static DEFAULT_IRIS_SCALE = 1.08;
     static MIN_EYE_OPENNESS = 0.11;
@@ -210,7 +220,8 @@
      * Creates an IrisMaskGeometry value object with normalized geometry, lighting, sclera tone, and eyelid polygon.
      * Stores resolution-independent coordinates so overlays remain aligned across DOM resizing.
      */
-    constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], eyelidPolygon = [] }) {
+    constructor({ cx, cy, rx, ry, rotationRad = 0, ambientLight = 0.65, scleraRgb = [228, 224, 220], glint, side = null, eyelidPolygon = [] }) {
+      this.side = side;
       this.cx = cx;
       this.cy = cy;
       this.rx = rx;
@@ -218,6 +229,7 @@
       this.rotationRad = Number.isFinite(rotationRad) ? rotationRad : 0;
       this.ambientLight = Number.isFinite(ambientLight) ? Math.min(1, Math.max(0.15, ambientLight)) : 0.65;
       this.scleraRgb = Array.isArray(scleraRgb) && scleraRgb.length === 3 ? scleraRgb.map((v) => Math.min(255, Math.max(0, Math.round(Number(v) || 0)))) : [228, 224, 220];
+      this.glint = Number.isFinite(glint?.x) && Number.isFinite(glint?.y) && Math.hypot(glint.x, glint.y) <= 0.8 && Number.isFinite(glint.strength) && glint.strength >= 0 && glint.strength <= 1 ? glint : _IrisMaskGeometry.DEFAULT_GLINT;
       this.eyelidPolygon = eyelidPolygon;
     }
     /**
@@ -261,7 +273,7 @@
         }
         const widthRatioScale = otherW > 0 && spec.pose ? Math.min(1, spec.pose.eyeW / otherW) : 1;
         const yawScale = yawRad > 0.05 ? Math.max(0.46, Math.min(1, Math.cos(yawRad * 0.85))) : Math.max(0.52, widthRatioScale);
-        return _IrisMaskGeometry.fromEyeAnnotations(
+        const mask = _IrisMaskGeometry.fromEyeAnnotations(
           spec.iris,
           spec.upper,
           spec.lower,
@@ -269,6 +281,8 @@
           frameHeight,
           { irisScale, irisRoundness, clipToEyelids, eyelidMargin, yawScale, precomputedPose: spec.pose }
         );
+        if (mask) mask.side = idx === 0 ? "left" : "right";
+        return mask;
       }).filter(Boolean);
     }
     /**
@@ -466,6 +480,7 @@
         rotationRad: this.rotationRad,
         ambientLight: this.ambientLight,
         scleraRgb: this.scleraRgb,
+        glint: this.glint,
         clipPolygon: this.eyelidPolygon.map(([nx, ny]) => [x + nx * width, y + ny * height])
       };
     }
@@ -475,6 +490,7 @@
      */
     toPlainObject() {
       return {
+        side: this.side,
         cx: this.cx,
         cy: this.cy,
         rx: this.rx,
@@ -482,6 +498,7 @@
         rotationRad: this.rotationRad,
         ambientLight: this.ambientLight,
         scleraRgb: this.scleraRgb,
+        glint: this.glint,
         eyelidPolygon: this.eyelidPolygon
       };
     }
@@ -492,9 +509,9 @@
     static MIN_CHEEK_SPAN_PX = 6;
     static DEFAULT_THICKNESS_RATIO = 0.0135;
     static DEFAULT_WHISKER_SCALE = 0.9;
-    static OUTER_REACH_BASE = 0.54;
+    static OUTER_REACH_BASE = 0.64;
     static INNER_OFFSET_RATIO = 0.04;
-    static FAN_STEP_RAD = 15 * Math.PI / 180;
+    static FAN_STEP_RAD = 13 * Math.PI / 180;
     /**
      * Creates a WhiskerGeometry instance holding cheek groups of normalized quadratic strokes and ambient light.
      * Coordinates stay resolution-independent for seamless rendering across DOM resizes and buffered canvases.
@@ -564,20 +581,24 @@
       const baseDy = outerAnchor[1] - origin[1];
       const baseLen = Math.hypot(baseDx, baseDy);
       if (baseLen < _WhiskerGeometry.MIN_CHEEK_SPAN_PX) return [];
+      const rise = Math.max(-0.15, Math.min(0.15, (baseDx * upDir[0] + baseDy * upDir[1]) / baseLen * 0.38));
+      const across = sideSign * Math.sqrt(1 - rise * rise);
+      const axisX = baseLen * (-upDir[1] * across + upDir[0] * rise);
+      const axisY = baseLen * (upDir[0] * across + upDir[1] * rise);
       const centerTiltRad = -sideSign * (4 * Math.PI / 180);
       const step = _WhiskerGeometry.FAN_STEP_RAD;
       const rows = [
-        { startUpOffset: 0.055, angle: centerTiltRad - sideSign * step, lengthMult: 0.94, arch: 0.085 },
-        { startUpOffset: 0, angle: centerTiltRad, lengthMult: 1, arch: 0.06 },
-        { startUpOffset: -0.055, angle: centerTiltRad + sideSign * step, lengthMult: 0.88, arch: 0.035 }
+        { startUpOffset: 0.077, outward: 0.032, angle: centerTiltRad - sideSign * step, lengthMult: 0.9, arch: 0.115 },
+        { startUpOffset: 0, outward: 0, angle: centerTiltRad, lengthMult: 1, arch: 0.085 },
+        { startUpOffset: -0.08, outward: 0.027, angle: centerTiltRad + sideSign * step, lengthMult: 0.81, arch: 0.045 }
       ];
       return rows.map((row) => {
         const cosA = Math.cos(row.angle);
         const sinA = Math.sin(row.angle);
-        const rotX = baseDx * cosA - baseDy * sinA;
-        const rotY = baseDx * sinA + baseDy * cosA;
-        const sx = origin[0] + upDir[0] * (baseLen * row.startUpOffset);
-        const sy = origin[1] + upDir[1] * (baseLen * row.startUpOffset);
+        const rotX = axisX * cosA - axisY * sinA;
+        const rotY = axisX * sinA + axisY * cosA;
+        const sx = origin[0] + baseDx * row.outward + upDir[0] * (baseLen * row.startUpOffset);
+        const sy = origin[1] + baseDy * row.outward + upDir[1] * (baseLen * row.startUpOffset);
         const ex = sx + rotX * row.lengthMult;
         const ey = sy + rotY * row.lengthMult;
         return [[sx, sy], [ex, ey], row.arch];
@@ -623,7 +644,7 @@
           control: [cx / frameWidth, cy / frameHeight],
           end: [ex / frameWidth, ey / frameHeight],
           visibleReach: 1,
-          widthNorm: Math.min(55e-4, Math.max(9e-4, spanPx * _WhiskerGeometry.DEFAULT_THICKNESS_RATIO / Math.max(frameWidth, frameHeight)))
+          widthNorm: Math.min(55e-4, Math.max(48e-5, spanPx * _WhiskerGeometry.DEFAULT_THICKNESS_RATIO / Math.max(frameWidth, frameHeight)))
         });
       }
       if (!strokes.length) return null;
@@ -719,12 +740,13 @@
       const scaleBase = Math.max(contentRect.width, contentRect.height);
       return this.cheeks.map((cheek) => ({
         side: cheek.side,
+        light: cheek.light ?? this.ambientLight,
         strokes: cheek.strokes.map((stroke) => ({
           start: [contentRect.x + stroke.start[0] * contentRect.width, contentRect.y + stroke.start[1] * contentRect.height],
           control: [contentRect.x + stroke.control[0] * contentRect.width, contentRect.y + stroke.control[1] * contentRect.height],
           end: [contentRect.x + stroke.end[0] * contentRect.width, contentRect.y + stroke.end[1] * contentRect.height],
           visibleReach: Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1,
-          widthPx: Math.max(0.85, stroke.widthNorm * scaleBase)
+          widthPx: Math.max(1.05, stroke.widthNorm * scaleBase)
         }))
       }));
     }
@@ -781,6 +803,7 @@
         }
         mergedCheeks.push({
           side: pCheek.side,
+          light: (pCheek.light ?? prev.ambientLight) * (1 - t) + (nCheek.light ?? next.ambientLight) * t,
           centerX: pCheek.centerX + (nCheek.centerX - pCheek.centerX) * t,
           centerY: pCheek.centerY + (nCheek.centerY - pCheek.centerY) * t,
           spanNorm: pCheek.spanNorm + (nCheek.spanNorm - pCheek.spanNorm) * t,
@@ -1013,7 +1036,7 @@
       this.whiskers = whiskers;
       this.femaleFaceCount = femaleFaceCount;
       this.debugFaces = debugFaces;
-      this.callbacks.onMasksUpdated();
+      this.callbacks.onMasksUpdated(true, this.shouldDrawOnOverlayHost());
     }
   };
 
@@ -1238,6 +1261,7 @@
     const pairs = [];
     for (const eye of current) {
       for (const candidate of candidates) {
+        if (eye.side && candidate.side && eye.side !== candidate.side) continue;
         const distance = Math.hypot(eye.cx - candidate.cx, eye.cy - candidate.cy);
         if (distance <= maxDistance) pairs.push({ eye, candidate, distance });
       }
@@ -1256,7 +1280,7 @@
   // src/content/IrisMotionPredictor.js
   var IrisMotionPredictor = class _IrisMotionPredictor {
     static MAX_LINK_DISTANCE = 0.08;
-    static MAX_LEAD_MS = 180;
+    static MAX_LEAD_MS = 85;
     static MAX_STALE_MS = 320;
     static MAX_SHIFT_RATIO = 0.045;
     static VELOCITY_DAMPING = 0.75;
@@ -1297,9 +1321,7 @@
       const nextVelocities = masks.map((mask) => {
         const prev = matches.get(mask);
         if (!prev) return { vx: 0, vy: 0 };
-        const vx = (mask.cx - prev.cx) / dt * _IrisMotionPredictor.VELOCITY_DAMPING;
-        const vy = (mask.cy - prev.cy) / dt * _IrisMotionPredictor.VELOCITY_DAMPING;
-        return { vx, vy };
+        return _IrisMotionPredictor.velocity(mask.cx - prev.cx, mask.cy - prev.cy, dt, mask.rx * 0.18);
       });
       this.currentMasks = masks;
       this.velocities = nextVelocities;
@@ -1325,6 +1347,7 @@
         const dy = _IrisMotionPredictor.clampShift(vel.vy * leadMs);
         if (dx === 0 && dy === 0) return mask;
         return new IrisMaskGeometry({
+          side: mask.side,
           cx: mask.cx + dx,
           cy: mask.cy + dy,
           rx: mask.rx,
@@ -1332,6 +1355,7 @@
           rotationRad: mask.rotationRad,
           ambientLight: mask.ambientLight,
           scleraRgb: mask.scleraRgb,
+          glint: mask.glint,
           eyelidPolygon: mask.eyelidPolygon.map(([px, py]) => [px + dx, py + dy])
         });
       });
@@ -1366,10 +1390,8 @@
         if (!best) return { vx: 0, vy: 0 };
         usedPrev.add(best);
         const [px, py] = best.getCentroid();
-        return {
-          vx: (cx - px) / dt * _IrisMotionPredictor.VELOCITY_DAMPING,
-          vy: (cy - py) / dt * _IrisMotionPredictor.VELOCITY_DAMPING
-        };
+        const span = Math.max(...item.cheeks.map((cheek) => cheek.spanNorm));
+        return _IrisMotionPredictor.velocity(cx - px, cy - py, dt, span * 0.03);
       });
       this.currentWhiskers = whiskers;
       this.whiskerVelocities = nextVelocities;
@@ -1395,6 +1417,12 @@
         const dy = _IrisMotionPredictor.clampShift(vel.vy * leadMs);
         return item.shiftBy(dx, dy);
       });
+    }
+    // Tiny landmark fluctuations should not be multiplied into visible movement.
+    static velocity(dx, dy, dt, noiseScale) {
+      const confidence = noiseScale > 0 ? Math.min(1, Math.hypot(dx, dy) / noiseScale) : 1;
+      const gain = _IrisMotionPredictor.VELOCITY_DAMPING * confidence / dt;
+      return { vx: dx * gain, vy: dy * gain };
     }
     /**
      * Clamps a single-axis extrapolated displacement inside [-MAX_SHIFT_RATIO, MAX_SHIFT_RATIO].
@@ -1436,10 +1464,10 @@
      * Blends fresh AI-detected masks into the smoothed mask state and applies hold-over hysteresis.
      * Prevents brief single-frame misses or landmark jitter from strobing on video playback.
      */
-    update(freshMasks, now = performance.now()) {
+    update(freshMasks, now = performance.now(), eyesHidden = false) {
       const incoming = Array.isArray(freshMasks) ? freshMasks : [];
       if (!incoming.length) {
-        if (this.smoothedMasks.length && now - this.lastUpdatedAt <= _TemporalIrisSmoother.HOLD_OVER_MS) {
+        if (!eyesHidden && this.smoothedMasks.length && now - this.lastUpdatedAt <= _TemporalIrisSmoother.HOLD_OVER_MS) {
           return this.smoothedMasks;
         }
         this.smoothedMasks = [];
@@ -1455,7 +1483,8 @@
         const prev = matches.get(mask);
         if (!prev) return mask;
         const jump = Math.hypot(mask.cx - prev.cx, mask.cy - prev.cy);
-        const alpha = jump > _TemporalIrisSmoother.SNAP_DISTANCE ? 1 : _TemporalIrisSmoother.SMOOTH_ALPHA;
+        const movement = Math.hypot((mask.cx - prev.cx) / mask.rx, (mask.cy - prev.cy) / mask.ry);
+        const alpha = jump > _TemporalIrisSmoother.SNAP_DISTANCE ? 1 : 0.36 + 0.57 * Math.min(1, movement / 0.4);
         if (alpha >= 1) return mask;
         const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === mask.eyelidPolygon.length ? prev.eyelidPolygon.map(([px, py], i) => [
           px + (mask.eyelidPolygon[i][0] - px) * alpha,
@@ -1463,6 +1492,7 @@
         ]) : mask.eyelidPolygon;
         const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((mask.scleraRgb[idx] ?? c) - c) * alpha));
         return new IrisMaskGeometry({
+          side: mask.side,
           cx: prev.cx + (mask.cx - prev.cx) * alpha,
           cy: prev.cy + (mask.cy - prev.cy) * alpha,
           rx: prev.rx + (mask.rx - prev.rx) * alpha,
@@ -1470,6 +1500,7 @@
           rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, mask.rotationRad, alpha),
           ambientLight: prev.ambientLight + (mask.ambientLight - prev.ambientLight) * alpha,
           scleraRgb,
+          glint: IrisMaskGeometry.blendGlint(prev.glint, mask.glint, 0.32),
           eyelidPolygon
         });
       });
@@ -1756,7 +1787,9 @@
         mapped.ambientLight,
         config.irisStyle,
         config.irisHeartColor,
-        mapped.scleraRgb
+        mapped.scleraRgb,
+        mapped.glint,
+        _IrisEyeRenderer.upperLidHeight(mapped)
       );
       ctx.restore();
     }
@@ -1768,7 +1801,7 @@
       const fadeRatio = Math.min(0.85, Math.max(0, Number(config.borderFade) || 0));
       const outerR = Math.max(mapped.rx, mapped.ry);
       const drawR = outerR * (1 + fadeRatio * 0.28);
-      const featherPx = Math.max(0.9, outerR * (0.07 + fadeRatio * 0.14));
+      const featherPx = Math.max(0.7, outerR * (0.06 + fadeRatio * 0.075));
       const pad = Math.ceil(drawR * 1.15 + featherPx * 2 + 2);
       const boxX = Math.floor(mapped.cx - pad);
       const boxY = Math.floor(mapped.cy - pad);
@@ -1799,13 +1832,15 @@
         mapped.ambientLight,
         config.irisStyle,
         config.irisHeartColor,
-        mapped.scleraRgb
+        mapped.scleraRgb,
+        mapped.glint,
+        _IrisEyeRenderer.upperLidHeight(mapped)
       );
       const localClip = mapped.clipPolygon.map(([px, py]) => [px - boxX, py - boxY]);
       sCtx.save();
       sCtx.globalCompositeOperation = "destination-in";
       if ("filter" in sCtx) {
-        sCtx.filter = `blur(${featherPx.toFixed(2)}px)`;
+        sCtx.filter = `blur(${(featherPx * dpr).toFixed(2)}px)`;
       }
       sCtx.fillStyle = "#ffffff";
       _IrisEyeRenderer.traceSmoothClosedPolygon(sCtx, localClip);
@@ -1862,7 +1897,7 @@
      * Paints one oriented contact lens in the configured style ('black', 'sclera', or 'black-heart').
      * Preserves full 1x iris diameter, applies outward border fade, upper-lid shadow, and wet corneal highlights.
      */
-    static drawSingleContactIris(ctx, cx, cy, rx, ry, rotationRad = 0, borderFade = 0.35, ambientLight = 0.65, irisStyle = "black", irisHeartColor = "#ff4d8d", scleraRgb = [228, 224, 220]) {
+    static drawSingleContactIris(ctx, cx, cy, rx, ry, rotationRad = 0, borderFade = 0.35, ambientLight = 0.65, irisStyle = "black", irisHeartColor = "#ff4d8d", scleraRgb = [228, 224, 220], glint = IrisMaskGeometry.DEFAULT_GLINT, lidHeight = -1) {
       const outerR = Math.max(rx, ry);
       if (outerR <= 0) return;
       const fadeRatio = Math.min(0.85, Math.max(0, Number(borderFade) || 0));
@@ -1878,15 +1913,18 @@
         _IrisEyeRenderer.drawScleraLensBase(ctx, drawR, outerR, fadeRatio, scleraRgb);
       } else {
         _IrisEyeRenderer.drawDarkLensBase(ctx, drawR, outerR, fadeRatio, light);
+        if (outerR > 9 && typeof document !== "undefined" && typeof ctx.drawImage === "function") {
+          _IrisEyeRenderer.drawFibers(ctx, outerR, light);
+        }
         if (irisStyle === "black-heart" && outerR >= 3.2) {
           _IrisEyeRenderer.drawHeartOverlay(ctx, outerR, irisHeartColor, light);
         }
       }
       if (outerR >= 3) {
-        _IrisEyeRenderer.drawUpperLidShadow(ctx, drawR, light, irisStyle === "sclera" ? 0.2 : 0.34);
+        _IrisEyeRenderer.drawUpperLidShadow(ctx, drawR, light, irisStyle === "sclera" ? 0.19 : 0.4, lidHeight);
       }
       if (outerR >= 3.5) {
-        _IrisEyeRenderer.drawCornealHighlights(ctx, outerR, light);
+        _IrisEyeRenderer.drawCornealHighlights(ctx, outerR, light, glint);
       }
       ctx.restore();
     }
@@ -1895,30 +1933,68 @@
      * Shared by both standard black and black-heart contact-lens styles.
      */
     static drawDarkLensBase(ctx, drawR, outerR, fadeRatio, light) {
-      const darkLift = Math.round((1 - light) * 7);
-      const pupilColor = `rgb(${2 + darkLift}, ${2 + darkLift}, ${4 + darkLift})`;
-      const irisBodyColor = `rgb(${7 + darkLift}, ${8 + darkLift}, ${12 + darkLift})`;
-      const rimColor = `rgb(${12 + darkLift}, ${14 + darkLift}, ${20 + darkLift})`;
-      const irisGradient = ctx.createRadialGradient(0, 0, drawR * 0.06, 0, 0, drawR);
+      const lift = Math.round(light * 8);
+      const pupilColor = `rgb(${1 + lift}, ${1 + lift}, ${2 + lift})`;
+      const body = Math.round(11 + light * 28);
+      const rim = 4 + lift;
+      const ring = outerR / drawR;
+      const pupil = 0.49 - 0.17 * light;
+      const irisGradient = ctx.createRadialGradient(0, 0, 0, 0, 0, drawR);
       irisGradient.addColorStop(0, pupilColor);
-      if (fadeRatio <= 0.02) {
-        irisGradient.addColorStop(0.36, pupilColor);
-        irisGradient.addColorStop(0.65, irisBodyColor);
-        irisGradient.addColorStop(0.95, rimColor);
-        irisGradient.addColorStop(1, rimColor);
-      } else {
-        const targetCoreEnd = Math.min(0.92, outerR * 0.94 / drawR);
-        const midFade = (targetCoreEnd + 1) * 0.5;
-        irisGradient.addColorStop(targetCoreEnd * 0.36, pupilColor);
-        irisGradient.addColorStop(targetCoreEnd * 0.72, irisBodyColor);
-        irisGradient.addColorStop(targetCoreEnd, rimColor);
-        irisGradient.addColorStop(midFade, `rgba(${12 + darkLift}, ${14 + darkLift}, ${20 + darkLift}, 0.45)`);
-        irisGradient.addColorStop(1, `rgba(${14 + darkLift}, ${16 + darkLift}, ${22 + darkLift}, 0)`);
+      irisGradient.addColorStop(pupil * ring, pupilColor);
+      irisGradient.addColorStop((pupil + 0.09) * ring, `rgb(${body - 3}, ${body - 2}, ${body})`);
+      irisGradient.addColorStop(0.74 * ring, `rgb(${body}, ${body + 1}, ${body + 4})`);
+      irisGradient.addColorStop(0.93 * ring, `rgb(${rim}, ${rim + 1}, ${rim + 3})`);
+      if (fadeRatio > 0.02) {
+        irisGradient.addColorStop(1, `rgba(${rim}, ${rim + 1}, ${rim + 3}, 0)`);
       }
       ctx.fillStyle = irisGradient;
       ctx.beginPath();
       ctx.arc(0, 0, drawR, 0, Math.PI * 2);
       ctx.fill();
+    }
+    // Keep the fine radial detail fixed to the iris. Build it once, never randomize per frame.
+    static drawFibers(ctx, radius, light) {
+      if (!this.fibers) {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 192;
+        const pen = canvas.getContext("2d");
+        if (!pen) return;
+        pen.translate(96, 96);
+        for (let i = 0; i < 204; i++) {
+          pen.rotate(Math.PI * 2 / 204);
+          pen.strokeStyle = i % 3 ? "rgba(0,0,0,0.44)" : "rgba(180,168,146,0.14)";
+          pen.lineWidth = 0.9 + 0.55 * Math.cos(i * 7.3);
+          pen.beginPath();
+          pen.moveTo(46 + 7 * Math.sin(i * 3.8), 0);
+          pen.quadraticCurveTo(62, 4 * Math.sin(i * 2.4), 80 + 6 * Math.cos(i * 4.1), 0);
+          pen.stroke();
+        }
+        this.fibers = canvas;
+      }
+      ctx.save();
+      ctx.globalAlpha *= Math.min(1, (radius - 9) / 10) * (0.4 + light * 0.55);
+      ctx.drawImage(this.fibers, -radius, -radius, radius * 2, radius * 2);
+      ctx.restore();
+    }
+    // Intersect the actual eyelid contour with the iris vertical axis after undoing roll.
+    static upperLidHeight({ cx, cy, ry, rotationRad, clipPolygon }) {
+      if (clipPolygon.length < 3) return -1;
+      const c = Math.cos(rotationRad);
+      const s = Math.sin(rotationRad);
+      let top = Infinity;
+      let u, v;
+      for (let i = 0; i <= clipPolygon.length; i++) {
+        const [x, y] = clipPolygon[i % clipPolygon.length];
+        const nextU = (x - cx) * c + (y - cy) * s;
+        const nextV = (y - cy) * c - (x - cx) * s;
+        if (i && u < 0 !== nextU < 0) {
+          top = Math.min(top, v + (nextV - v) * u / (u - nextU));
+        }
+        u = nextU;
+        v = nextV;
+      }
+      return Number.isFinite(top) ? Math.min(0.8, Math.max(-1, top / ry)) : -1;
     }
     /**
      * Paints a blank sclera-white lens tinted to match the eye's sampled surrounding sclera RGB color.
@@ -1928,17 +2004,12 @@
       const [r = 228, g = 224, b = 220] = Array.isArray(scleraRgb) ? scleraRgb : [228, 224, 220];
       const centerColor = `rgb(${Math.min(255, r + 4)}, ${Math.min(255, g + 4)}, ${Math.min(255, b + 4)})`;
       const bodyColor = `rgb(${r}, ${g}, ${b})`;
-      const grad = ctx.createRadialGradient(0, 0, drawR * 0.1, 0, 0, drawR);
+      const rim = [r, g, b].map((channel) => Math.round(channel * 0.86)).join(", ");
+      const grad = ctx.createRadialGradient(-outerR * 0.14, outerR * 0.14, 0, 0, 0, drawR);
       grad.addColorStop(0, centerColor);
-      if (fadeRatio <= 0.02) {
-        grad.addColorStop(0.7, bodyColor);
-        grad.addColorStop(1, bodyColor);
-      } else {
-        const solidEnd = Math.min(0.92, outerR * 0.92 / drawR);
-        grad.addColorStop(solidEnd, bodyColor);
-        grad.addColorStop((solidEnd + 1) * 0.5, `rgba(${r}, ${g}, ${b}, 0.55)`);
-        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-      }
+      grad.addColorStop(0.45 * outerR / drawR, bodyColor);
+      grad.addColorStop(0.92 * outerR / drawR, `rgb(${rim})`);
+      if (fadeRatio > 0.02) grad.addColorStop(1, `rgba(${rim}, 0)`);
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(0, 0, drawR, 0, Math.PI * 2);
@@ -1967,9 +2038,9 @@
      * Shades the top portion of the contact lens with a soft upper-eyelid ambient shadow gradient.
      * Mimics real upper eyelash occlusion so the top edge integrates naturally into the eye socket.
      */
-    static drawUpperLidShadow(ctx, outerR, ambientLight, baseAlpha = 0.34) {
+    static drawUpperLidShadow(ctx, outerR, ambientLight, baseAlpha = 0.34, lidHeight = -1) {
       const shadowAlpha = (baseAlpha + 0.16 * (1 - ambientLight)).toFixed(2);
-      const lidShadow = ctx.createLinearGradient(0, -outerR, 0, -outerR * 0.08);
+      const lidShadow = ctx.createLinearGradient(0, outerR * lidHeight, 0, outerR * (lidHeight + 0.64));
       lidShadow.addColorStop(0, `rgba(2, 2, 5, ${shadowAlpha})`);
       lidShadow.addColorStop(1, "rgba(2, 2, 5, 0)");
       ctx.fillStyle = lidShadow;
@@ -1981,26 +2052,27 @@
      * Adds subtle wet corneal reflections over the dark contact lens scaled to scene ambient light.
      * Softens glint intensity in dimly lit rooms while keeping crisp highlights in bright lighting.
      */
-    static drawCornealHighlights(ctx, outerR, ambientLight = 0.65) {
-      const glintBoost = 0.55 + ambientLight * 0.55;
-      const gx = -outerR * 0.3;
-      const gy = -outerR * 0.28;
-      const gr = Math.max(1.1, outerR * 0.2);
-      const primaryGlint = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
-      primaryGlint.addColorStop(0, `rgba(255, 255, 255, ${(0.38 * glintBoost).toFixed(2)})`);
-      primaryGlint.addColorStop(0.45, `rgba(232, 240, 255, ${(0.14 * glintBoost).toFixed(2)})`);
-      primaryGlint.addColorStop(1, "rgba(255, 255, 255, 0)");
-      ctx.fillStyle = primaryGlint;
+    static drawCornealHighlights(ctx, outerR, ambientLight, glint) {
+      const intensity = (0.29 + glint.strength * 0.68) * (0.68 + ambientLight * 0.36);
+      const gx = outerR * glint.x;
+      const gy = outerR * glint.y;
+      const gr = Math.max(1.25, outerR * 0.23);
+      const primary = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+      primary.addColorStop(0, `rgba(255, 255, 255, ${intensity})`);
+      primary.addColorStop(0.24, `rgba(250, 252, 255, ${intensity * 0.87})`);
+      primary.addColorStop(0.46, `rgba(224, 235, 248, ${intensity * 0.26})`);
+      primary.addColorStop(1, "rgba(224, 235, 248, 0)");
+      ctx.fillStyle = primary;
       ctx.beginPath();
       ctx.arc(gx, gy, gr, 0, Math.PI * 2);
       ctx.fill();
-      const bx = outerR * 0.22;
-      const by = outerR * 0.24;
-      const br = Math.max(1.2, outerR * 0.32);
-      const bounceGlow = ctx.createRadialGradient(bx, by, 0, bx, by, br);
-      bounceGlow.addColorStop(0, `rgba(205, 220, 245, ${(0.09 * glintBoost).toFixed(2)})`);
-      bounceGlow.addColorStop(1, "rgba(205, 220, 245, 0)");
-      ctx.fillStyle = bounceGlow;
+      const bx = -gx * 0.55;
+      const by = outerR * 0.54;
+      const br = outerR * 0.4;
+      const glow = ctx.createRadialGradient(bx, by, 0, bx, by, br);
+      glow.addColorStop(0, `rgba(205, 220, 245, ${0.035 + intensity * 0.11})`);
+      glow.addColorStop(1, "rgba(205, 220, 245, 0)");
+      ctx.fillStyle = glow;
       ctx.beginPath();
       ctx.arc(bx, by, br, 0, Math.PI * 2);
       ctx.fill();
@@ -2099,8 +2171,8 @@
       ctx.globalAlpha *= opacity;
       for (const geometry of whiskerGeometries) {
         const cheeks = geometry.toRenderStrokesPixels(contentRect);
-        const litRgb = _WhiskerRenderer.computeLitRgb(rgb, geometry.ambientLight);
         for (const cheek of cheeks) {
+          const litRgb = _WhiskerRenderer.computeLitRgb(rgb, cheek.light);
           for (const stroke of cheek.strokes) {
             _WhiskerRenderer.drawTaperedWhiskerStroke(ctx, stroke, litRgb);
           }
@@ -2110,7 +2182,7 @@
     }
     /**
      * Draws one sleek dual-pass eyeliner brushstroke clipped smoothly at hair boundaries via De Casteljau split.
-     * Pairs a soft skin-blended halo with a fine tapered pigment core so lines sit naturally in the skin.
+     * Pairs a soft contact shadow with a fine tapered pigment core so lines sit naturally in the skin.
      */
     static drawTaperedWhiskerStroke(ctx, stroke, litRgb) {
       const reach = Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1;
@@ -2124,28 +2196,26 @@
       const nx = -dy / len;
       const ny = dx / len;
       const [r, g, b] = litRgb;
+      const width = Math.min(stroke.widthPx, len * 0.12);
+      const lift = Math.min(1.8, width * 0.55);
       _WhiskerRenderer.fillTaperedRibbon(ctx, {
         sx,
         sy,
         cx,
-        cy,
+        cy: cy + lift,
         ex,
-        ey,
+        ey: ey + lift,
         nx,
         ny,
-        halfRoot: stroke.widthPx * 0.3,
-        halfBody: stroke.widthPx * 0.85,
-        halfTip: Math.max(0.18, stroke.widthPx * 0.1),
+        halfRoot: width * 0.52,
+        halfBody: width * 0.68,
+        halfTip: 0,
         stops: [
-          [0, `rgba(${r}, ${g}, ${b}, 0.06)`],
-          [0.18, `rgba(${r}, ${g}, ${b}, 0.24)`],
-          [0.65, `rgba(${r}, ${g}, ${b}, 0.18)`],
-          [1, `rgba(${r}, ${g}, ${b}, 0)`]
-        ],
-        blurPx: stroke.widthPx * 0.9,
-        r,
-        g,
-        b
+          [0, "rgba(32, 18, 12, 0.06)"],
+          [0.12, "rgba(32, 18, 12, 0.26)"],
+          [0.65, "rgba(32, 18, 12, 0.12)"],
+          [1, "rgba(32, 18, 12, 0)"]
+        ]
       });
       _WhiskerRenderer.fillTaperedRibbon(ctx, {
         sx,
@@ -2156,34 +2226,25 @@
         ey,
         nx,
         ny,
-        halfRoot: stroke.widthPx * 0.14,
-        halfBody: stroke.widthPx * 0.44,
-        halfTip: Math.max(0.1, stroke.widthPx * 0.05),
+        halfRoot: width * 0.38,
+        halfBody: width * 0.55,
+        halfTip: 0,
         stops: [
-          [0, `rgba(${r}, ${g}, ${b}, 0.18)`],
-          [0.14, `rgba(${r}, ${g}, ${b}, 0.90)`],
-          [0.62, `rgba(${r}, ${g}, ${b}, 0.78)`],
+          [0, `rgba(${r}, ${g}, ${b}, 0.40)`],
+          [0.09, `rgba(${r}, ${g}, ${b}, 0.96)`],
+          [0.68, `rgba(${r}, ${g}, ${b}, 0.78)`],
           [1, `rgba(${r}, ${g}, ${b}, 0)`]
-        ],
-        blurPx: 0,
-        r,
-        g,
-        b
+        ]
       });
     }
     /**
      * Fills a single tapered Bezier ribbon along (sx, sy)->(cx, cy)->(ex, ey) with linear gradient transparency.
-     * Shared helper avoiding duplicated path and gradient setup between skin halo and core pigment passes.
+     * Shared helper avoiding duplicated path and gradient setup between contact shadow and core pigment passes.
      */
-    static fillTaperedRibbon(ctx, { sx, sy, cx, cy, ex, ey, nx, ny, halfRoot, halfBody, halfTip, stops, blurPx, r, g, b }) {
+    static fillTaperedRibbon(ctx, { sx, sy, cx, cy, ex, ey, nx, ny, halfRoot, halfBody, halfTip, stops }) {
       const grad = ctx.createLinearGradient(sx, sy, ex, ey);
       for (const [offset, color] of stops) {
         grad.addColorStop(offset, color);
-      }
-      ctx.save();
-      if (blurPx > 0 && "shadowBlur" in ctx) {
-        ctx.shadowColor = `rgba(${r}, ${g}, ${b}, 0.22)`;
-        ctx.shadowBlur = Math.max(0.8, blurPx);
       }
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -2203,7 +2264,6 @@
       );
       ctx.closePath();
       ctx.fill();
-      ctx.restore();
     }
     /**
      * Splits a quadratic Bezier [start, control, end] at parameter t in (0, 1] using De Casteljau's algorithm.
@@ -2226,7 +2286,7 @@
      * Keeps painted tones balanced between bright studio scenes and dimly lit rooms.
      */
     static computeLitRgb([r, g, b], ambientLight = 0.65) {
-      const scale = 0.82 + Math.min(1, Math.max(0.15, Number(ambientLight) || 0.65)) * 0.22;
+      const scale = 0.55 + Math.min(1, Math.max(0.15, ambientLight)) * 0.62;
       const clampByte = (val) => Math.min(255, Math.max(0, Math.round(val)));
       return [clampByte(r * scale), clampByte(g * scale), clampByte(b * scale)];
     }
@@ -2322,16 +2382,68 @@
      * Records a completed AI inference sample in chronological history for per-frame interpolation.
      * Trims old history entries beyond MAX_HISTORY_SAMPLES to keep memory constant.
      */
-    attachAnalysisResult(capturedAt, masks, debugFaces = [], whiskers = []) {
-      this.analyzedHistory.push({
-        capturedAt,
-        masks: masks ?? [],
-        debugFaces: debugFaces ?? [],
-        whiskers: whiskers ?? []
-      });
-      this.analyzedHistory.sort((a, b) => a.capturedAt - b.capturedAt);
-      while (this.analyzedHistory.length > _SyncedVideoBuffer.MAX_HISTORY_SAMPLES) {
-        this.analyzedHistory.shift();
+    attachAnalysisResult(capturedAt, masks, debugFaces = [], whiskers = [], eyesHidden = false) {
+      const history = this.analyzedHistory;
+      const sample = { capturedAt, masks: masks ?? [], debugFaces: debugFaces ?? [], whiskers: whiskers ?? [], eyesHidden };
+      const previous = history.at(-1);
+      history.push(sample);
+      if (previous && capturedAt < previous.capturedAt) {
+        history.sort((a, b) => a.capturedAt - b.capturedAt);
+      } else if (history.length >= 3) {
+        this.stabilizeMiddle(history.at(-3), previous, sample);
+      }
+      if (history.length > _SyncedVideoBuffer.MAX_HISTORY_SAMPLES) history.shift();
+    }
+    // A time-weighted centered filter preserves constant motion even when inference
+    // intervals differ. Only correct noise within a small fraction of an eye/cheek.
+    stabilizeMiddle(left, middle, right) {
+      const span = right.capturedAt - left.capturedAt;
+      if (span <= 0 || span > 260) return;
+      const t = (middle.capturedAt - left.capturedAt) / span;
+      if (t <= 0 || t >= 1) return;
+      const prev = left.raw ?? left;
+      middle.raw = { masks: middle.masks, whiskers: middle.whiskers };
+      if (prev.masks.length && middle.masks.length && right.masks.length) {
+        const earlier = matchEyes(middle.masks, prev.masks, 0.12);
+        const later = matchEyes(middle.masks, right.masks, 0.12);
+        middle.masks = middle.masks.map((eye) => {
+          const a = earlier.get(eye), b = later.get(eye);
+          if (!a || !b || !eye.rx || !eye.ry) return eye;
+          const x = a.cx + (b.cx - a.cx) * t;
+          const y = a.cy + (b.cy - a.cy) * t;
+          const delta = Math.hypot((eye.cx - x) / eye.rx, (eye.cy - y) / eye.ry);
+          if (delta >= 0.45 || Math.abs(a.rx - b.rx) > eye.rx * 0.45) return eye;
+          const trend = this.blendEye(a, b, t);
+          const weight = 0.52 * (1 - (delta / 0.45) ** 2);
+          return this.blendEye(eye, trend, weight);
+        });
+      }
+      if (prev.whiskers.length && middle.whiskers.length && right.whiskers.length) {
+        const trend = WhiskerGeometry.interpolateList(prev.whiskers, right.whiskers, t);
+        middle.whiskers = middle.whiskers.map((face) => {
+          const [x, y] = face.getCentroid();
+          const scale = Math.max(...face.cheeks.map((c) => c.spanNorm));
+          let best, distance = scale * 0.045;
+          for (const candidate of trend) {
+            const [u, v] = candidate.getCentroid();
+            const d = Math.hypot(x - u, y - v);
+            if (d < distance) {
+              distance = d;
+              best = candidate;
+            }
+          }
+          if (!best || best.cheeks.length !== face.cheeks.length) return face;
+          const weight = 0.52 * (1 - (distance / (scale * 0.045)) ** 2);
+          const result = WhiskerGeometry.interpolatePair(face, best, weight);
+          for (const cheek of result.cheeks) {
+            const original = face.cheeks.find((c) => c.side === cheek.side);
+            if (!original || original.strokes.length !== cheek.strokes.length) return face;
+            cheek.strokes.forEach((stroke, i) => {
+              stroke.visibleReach = Math.min(stroke.visibleReach, original.strokes[i].visibleReach ?? 1);
+            });
+          }
+          return result;
+        });
       }
     }
     /**
@@ -2352,6 +2464,7 @@
       debugShowEyes = true,
       debugShowIrises = true,
       debugHideMasks = false,
+      motionPredictor = null,
       renderDimension = 0
     } = {}) {
       const targetTime = now - delayMs;
@@ -2363,7 +2476,6 @@
         return false;
       }
       this.ensureCanvasOverlay();
-      this.syncCanvasLayout();
       const maxRenderDim = renderDimension === 0 ? 2560 : Math.max(360, Number(renderDimension) || 1920);
       const scale = Math.min(1, maxRenderDim / Math.max(entry.width, entry.height));
       const targetW = Math.max(1, Math.round(entry.width * scale));
@@ -2378,9 +2490,12 @@
         this.hideCanvas();
         return false;
       }
-      if (this.isVisibleOnScreen && entry === this.lastPainted && entry.analysis === latest) return true;
+      if (this.isVisibleOnScreen && entry === this.lastPainted) {
+        if (entry.analysis === latest || entry.settled) return true;
+      }
+      this.syncCanvasLayout();
       this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
-      const { masks, debugFaces, whiskers } = this.getMasksForTimestamp(entry.capturedAt);
+      const { masks, debugFaces, whiskers } = this.getMasksForTimestamp(entry.capturedAt, motionPredictor);
       if (!(debugOverlay && debugHideMasks)) {
         if (entry.visibilitySample !== latest || !entry.visibleMasks) {
           entry.visibilitySample = latest;
@@ -2409,6 +2524,7 @@
         });
       }
       entry.analysis = latest;
+      entry.settled = this.analyzedHistory.at(-2)?.capturedAt >= entry.capturedAt && (masks.length > 0 || whiskers.length > 0);
       this.lastPainted = entry;
       this.showCanvas();
       this.pruneConsumedFrames(entry.capturedAt);
@@ -2418,9 +2534,18 @@
      * Computes smoothly interpolated iris masks, cheek whiskers, and debug faces for any buffered frame timestamp.
      * Bridges brief single-frame misses across adjacent non-empty samples to prevent flicker.
      */
-    getMasksForTimestamp(timestamp) {
+    getMasksForTimestamp(timestamp, predictor = null) {
       const history = this.analyzedHistory;
       if (!history.length) return { masks: [], debugFaces: [], whiskers: [] };
+      const latest = history.at(-1);
+      const age = timestamp - latest.capturedAt;
+      if (predictor && age > 0 && age <= _SyncedVideoBuffer.MAX_CARRY_FORWARD_MS && predictor.capturedAt === latest.capturedAt) {
+        return {
+          masks: predictor.getPredictedMasks(timestamp),
+          whiskers: predictor.getPredictedWhiskers(timestamp),
+          debugFaces: latest.debugFaces
+        };
+      }
       let beforeIdx = -1;
       let afterIdx = -1;
       for (let i = 0; i < history.length; i++) {
@@ -2432,7 +2557,7 @@
       }
       let before = beforeIdx >= 0 ? history[beforeIdx] : null;
       let after = afterIdx >= 0 ? history[afterIdx] : null;
-      const isEmpty = (sample) => !sample.masks.length && !sample.whiskers?.length;
+      const isEmpty = (sample) => !sample.eyesHidden && !sample.masks.length && !sample.whiskers?.length;
       if (before && isEmpty(before) && after && isEmpty(after)) {
         const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
         const nextValid = this.findValidNeighbor(afterIdx + 1, 1, timestamp, 200);
@@ -2477,6 +2602,7 @@
       for (let i = startIdx; i >= 0 && i < this.analyzedHistory.length; i += step) {
         const candidate = this.analyzedHistory[i];
         if (Math.abs(timestamp - candidate.capturedAt) > maxDeltaMs) break;
+        if (candidate.eyesHidden) break;
         if (candidate.masks.length > 0 || (candidate.whiskers?.length ?? 0) > 0) return candidate;
       }
       return null;
@@ -2498,21 +2624,7 @@
           if (t < 0.5) interpolated.push(prev);
           continue;
         }
-        const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === next.eyelidPolygon.length ? prev.eyelidPolygon.map(([px, py], idx) => [
-          px + (next.eyelidPolygon[idx][0] - px) * t,
-          py + (next.eyelidPolygon[idx][1] - py) * t
-        ]) : t < 0.5 ? prev.eyelidPolygon : next.eyelidPolygon;
-        const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((next.scleraRgb[idx] ?? c) - c) * t));
-        interpolated.push(new IrisMaskGeometry({
-          cx: prev.cx + (next.cx - prev.cx) * t,
-          cy: prev.cy + (next.cy - prev.cy) * t,
-          rx: prev.rx + (next.rx - prev.rx) * t,
-          ry: prev.ry + (next.ry - prev.ry) * t,
-          rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
-          ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t,
-          scleraRgb,
-          eyelidPolygon
-        }));
+        interpolated.push(this.blendEye(prev, next, t));
       }
       for (let i = 0; i < nextMasks.length; i++) {
         if (!usedNext.has(nextMasks[i]) && t >= 0.5) {
@@ -2521,8 +2633,27 @@
       }
       return interpolated;
     }
+    blendEye(prev, next, t) {
+      const eyelidPolygon = prev.eyelidPolygon.length > 0 && prev.eyelidPolygon.length === next.eyelidPolygon.length ? prev.eyelidPolygon.map(([px, py], idx) => [
+        px + (next.eyelidPolygon[idx][0] - px) * t,
+        py + (next.eyelidPolygon[idx][1] - py) * t
+      ]) : t < 0.5 ? prev.eyelidPolygon : next.eyelidPolygon;
+      const scleraRgb = prev.scleraRgb.map((c, idx) => Math.round(c + ((next.scleraRgb[idx] ?? c) - c) * t));
+      return new IrisMaskGeometry({
+        side: prev.side ?? next.side,
+        cx: prev.cx + (next.cx - prev.cx) * t,
+        cy: prev.cy + (next.cy - prev.cy) * t,
+        rx: prev.rx + (next.rx - prev.rx) * t,
+        ry: prev.ry + (next.ry - prev.ry) * t,
+        rotationRad: IrisMaskGeometry.lerpAngleRad(prev.rotationRad, next.rotationRad, t),
+        ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t,
+        scleraRgb,
+        glint: IrisMaskGeometry.blendGlint(prev.glint, next.glint, t),
+        eyelidPolygon
+      });
+    }
     /**
-     * Selects the buffered frame closest to targetTime without exceeding it when earlier frames exist.
+     * Round to the nearest frame within half a refresh at 60 Hz. Do not jump across gaps.
      * Returns null until the first frame is due.
      */
     pickFrameForTime(targetTime) {
@@ -2532,6 +2663,8 @@
         if (entry.capturedAt <= targetTime) {
           chosen = entry;
         } else {
+          const ahead = entry.capturedAt - targetTime;
+          if (chosen && ahead <= 8.34 && ahead < targetTime - chosen.capturedAt) return entry;
           break;
         }
       }
@@ -2777,7 +2910,7 @@
       this.displayDelay = 0;
       this.lastDisplayAt = 0;
       this.lastInferenceAt = 0;
-      this.lastBufferPushAt = 0;
+      this.lastBufferPushAt = -Infinity;
       this.frameHandle = 0;
       this.displayRafId = 0;
       this.usesVideoFrameCallback = typeof element.requestVideoFrameCallback === "function";
@@ -2785,6 +2918,10 @@
       this.boundReset = () => {
         this.generation++;
         this.lastInferenceAt = -Infinity;
+        this.lastBufferPushAt = -Infinity;
+        this.presentationTime = null;
+        this.externalAt = null;
+        this.lastOverlayFrame = null;
         this.lastMediaTime = -1;
         this.lastPresentedFrames = 0;
         this.smoother.reset();
@@ -2935,27 +3072,24 @@
     getEffectiveDelayMs(settings) {
       return Math.max(80, Math.min(1e3, settings.videoBufferDelayMs ?? 300));
     }
-    /**
-     * Returns motion-compensated smoothed iris masks, or timeline-synced masks when SmoothFrames is active.
-     * Returns exact smoothed masks when paused.
-     */
+    // OverlayCanvasHost asks for eyes, whiskers and debug geometry on the same tick.
+    // Compute one timeline sample so all three stay locked to the same image.
+    externalSample(now) {
+      if (this.externalAt === now && this.externalOverlay === this.activeExternalOverlay) return this.externalResult;
+      const delay = ExternalVideoOverlayDetector.estimateDelayMs(this.activeExternalOverlay, this.sourceFrameDurationMs);
+      this.externalAt = now;
+      this.externalOverlay = this.activeExternalOverlay;
+      this.externalResult = delay > 0 && this.videoBuffer.analyzedHistory.length ? this.videoBuffer.getMasksForTimestamp(
+        now - delay,
+        this.callbacks.getSettings().motionCompensation ? this.motionPredictor : null
+      ) : null;
+      return this.externalResult;
+    }
     getRenderableMasks(now = performance.now()) {
-      if (this.activeExternalOverlay) {
-        const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
-          this.activeExternalOverlay,
-          this.sourceFrameDurationMs
-        );
-        if (delayMs > 0) {
-          const synced = this.videoBuffer.getMasksForTimestamp(now - delayMs);
-          if (synced.masks.length > 0 || this.videoBuffer.analyzedHistory.length > 0) {
-            return synced.masks;
-          }
-        }
-        return this.masks;
-      }
+      if (this.activeExternalOverlay) return this.externalSample(now)?.masks ?? this.masks;
       const enabled = !this.isBufferRenderingActive && !this.element.paused && !this.element.ended && Boolean(this.callbacks.getSettings().motionCompensation);
       if (!this.element.paused && now - this.motionPredictor.capturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
-      const masks = this.motionPredictor.getPredictedMasks(now, enabled);
+      const masks = this.motionPredictor.getPredictedMasks(this.presentationTime ?? now, enabled);
       return this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
     }
     /**
@@ -2963,52 +3097,39 @@
      * Returns exact smoothed whiskers when video playback is paused.
      */
     getRenderableWhiskers(now = performance.now()) {
-      if (this.activeExternalOverlay) {
-        const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
-          this.activeExternalOverlay,
-          this.sourceFrameDurationMs
-        );
-        if (delayMs > 0) {
-          const synced = this.videoBuffer.getMasksForTimestamp(now - delayMs);
-          if (synced.whiskers.length > 0 || this.videoBuffer.analyzedHistory.length > 0) {
-            return synced.whiskers;
-          }
-        }
-        return this.whiskers;
-      }
+      if (this.activeExternalOverlay) return this.externalSample(now)?.whiskers ?? this.whiskers;
       const enabled = !this.isBufferRenderingActive && !this.element.paused && !this.element.ended && Boolean(this.callbacks.getSettings().motionCompensation);
       if (!this.element.paused && now - this.motionPredictor.whiskerCapturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
-      return this.motionPredictor.getPredictedWhiskers(now, enabled);
+      return this.motionPredictor.getPredictedWhiskers(this.presentationTime ?? now, enabled);
     }
     /**
      * Returns debug face snapshots matching the active external overlay delay or latest frame.
      * Keeps debug overlays visually aligned when SmoothFrames introduces lookahead buffering lag.
      */
     getDebugFaces(now = performance.now()) {
-      if (!this.activeExternalOverlay) return this.debugFaces;
-      const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
-        this.activeExternalOverlay,
-        this.sourceFrameDurationMs
-      );
-      if (delayMs <= 0 || !this.videoBuffer.analyzedHistory.length) return this.debugFaces;
-      return this.videoBuffer.getMasksForTimestamp(now - delayMs).debugFaces;
+      return this.activeExternalOverlay ? this.externalSample(now)?.debugFaces ?? this.debugFaces : this.debugFaces;
     }
-    /**
-     * Updates the smoothed estimate of source video frame duration from requestVideoFrameCallback metadata.
-     * Lets mask delay lock onto SmoothFrames' 2x source-frame lookahead across 24/30/60 FPS streams.
-     */
-    updateSourceFrameCadence(metadata) {
-      if (!metadata || !Number.isFinite(metadata.mediaTime)) return;
+    // Keep the frame and its analysis on one presentation clock. Callback arrival
+    // can jitter by a refresh even when the original media timestamps are regular.
+    updateSourceFrameCadence(metadata, now = performance.now()) {
+      if (!Number.isFinite(metadata?.mediaTime)) return now;
       const rate = this.element.playbackRate || 1;
-      const deltaMedia = metadata.mediaTime - this.lastMediaTime;
-      const presentedDelta = this.lastPresentedFrames > 0 && metadata.presentedFrames > this.lastPresentedFrames ? metadata.presentedFrames - this.lastPresentedFrames : 1;
+      const expected = Number.isFinite(metadata.expectedDisplayTime) ? metadata.expectedDisplayTime : now;
+      const elapsed = (metadata.mediaTime - this.lastMediaTime) * 1e3 / rate;
+      const presented = this.lastPresentedFrames && metadata.presentedFrames > this.lastPresentedFrames ? metadata.presentedFrames - this.lastPresentedFrames : 1;
+      const frameMs = elapsed / presented;
+      const continuous = this.lastMediaTime >= 0 && elapsed > 0 && elapsed < 250 && this.lastRate === rate;
+      if (continuous && frameMs >= 6 && frameMs <= 125) {
+        this.sourceFrameDurationMs += (frameMs - this.sourceFrameDurationMs) * 0.2;
+      }
+      const projected = this.presentationTime + elapsed;
+      const drift = expected - projected;
+      const stamp = continuous && Math.abs(drift) < 48 ? projected + Math.max(-0.5, Math.min(0.5, drift * 0.035)) : expected;
       this.lastMediaTime = metadata.mediaTime;
       this.lastPresentedFrames = metadata.presentedFrames || 0;
-      if (deltaMedia <= 0 || rate <= 0) return;
-      const frameMs = deltaMedia / (rate * presentedDelta) * 1e3;
-      if (frameMs >= 6 && frameMs <= 125) {
-        this.sourceFrameDurationMs = this.sourceFrameDurationMs ? this.sourceFrameDurationMs * 0.8 + frameMs * 0.2 : frameMs;
-      }
+      this.lastRate = rate;
+      this.presentationTime = Math.max(stamp, (this.presentationTime ?? -Infinity) + 0.01);
+      return this.presentationTime;
     }
     /**
      * Starts the frame-sampling and 60 FPS overlay render loops if visible and playing.
@@ -3064,21 +3185,20 @@
       const onTick = (metadata) => {
         this.frameHandle = 0;
         if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
-        this.updateSourceFrameCadence(metadata);
+        const capturedAt = this.updateSourceFrameCadence(metadata);
         this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
-        const capturedAt = performance.now();
         const settings = this.callbacks.getSettings();
-        if (this.canBuffer(settings) && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
-          const now = capturedAt;
+        const ready = this.element.readyState >= 2 && !this.element.seeking && this.hasAnalyzableSize();
+        if (ready && this.canBuffer(settings)) {
           const minPushGap = this.getEffectiveDelayMs(settings) / (SyncedVideoBuffer.MAX_BUFFER_FRAMES - 3);
-          if (now - this.lastBufferPushAt >= minPushGap) {
-            this.lastBufferPushAt = now;
-            this.videoBuffer.pushCurrentFrame(now, settings.videoRenderDimension).catch((error) => {
+          if (capturedAt - this.lastBufferPushAt >= minPushGap) {
+            this.lastBufferPushAt = capturedAt;
+            this.videoBuffer.pushCurrentFrame(capturedAt, settings.videoRenderDimension).catch((error) => {
               if (!this.isDisposed && error?.name === "SecurityError") this.markProtectedStream();
             });
           }
         }
-        this.sampleCurrentFrameIfDue(capturedAt);
+        if (ready) this.sampleCurrentFrameIfDue(capturedAt, true);
         if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
           this.scheduleNextTick();
         } else {
@@ -3130,6 +3250,7 @@
           const delayMs = this.advanceDelay(now, this.getEffectiveDelayMs(settings));
           try {
             rendered = this.videoBuffer.renderDelayedFrame(now, delayMs, {
+              motionPredictor: settings.motionCompensation ? this.motionPredictor : null,
               maskOpacity: settings.maskOpacity,
               borderFade: settings.irisEdgeFade,
               irisStyle: settings.irisStyle,
@@ -3162,7 +3283,9 @@
           } else {
             this.useLiveVideo();
           }
-          if (this.masks?.length || this.whiskers?.length || this.debugFaces?.length || this.activeExternalOverlay) {
+          const frame = this.presentationTime ?? now;
+          if (this.activeExternalOverlay || frame !== this.lastOverlayFrame && (this.masks?.length || this.whiskers?.length || this.debugFaces?.length)) {
+            this.lastOverlayFrame = frame;
             this.callbacks.onMasksUpdated(false);
           }
         }
@@ -3184,11 +3307,11 @@
      * Captures and analyzes the current video frame when throttling and readiness conditions are met.
      * Feeds TemporalIrisSmoother, IrisMotionPredictor, and SyncedVideoBuffer with exact timestamps.
      */
-    async sampleCurrentFrameIfDue(capturedAt = performance.now()) {
+    async sampleCurrentFrameIfDue(capturedAt = performance.now(), sizeChecked = false) {
       if (this.isDisposed || this.isProtected || this.isAnalyzing || !this.isVisible) return;
-      if (this.element.seeking || this.element.readyState < 2 || !this.hasAnalyzableSize()) return;
+      if (this.element.seeking || this.element.readyState < 2 || !sizeChecked && !this.hasAnalyzableSize()) return;
       const intervalMs = this.callbacks.getSettings().videoIntervalMs ?? 16;
-      if (capturedAt - this.lastInferenceAt < intervalMs) return;
+      if (capturedAt - this.lastInferenceAt + 0.5 < intervalMs) return;
       const generation = this.generation;
       this.isAnalyzing = true;
       this.lastInferenceAt = capturedAt;
@@ -3205,11 +3328,11 @@
         });
         const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await Promise.race([analysis, timeout]);
         if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
-          if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
-          const nowDone = performance.now();
-          const smoothed = this.smoother.update(masks, nowDone);
-          const smoothedWhiskers = this.smoother.updateWhiskers(whiskers, nowDone);
-          this.videoBuffer.attachAnalysisResult(capturedAt, smoothed, debugFaces, smoothedWhiskers);
+          const eyesHidden = !masks.length && femaleFaceCount > 0;
+          this.videoBuffer.attachAnalysisResult(capturedAt, masks, debugFaces, whiskers, eyesHidden);
+          const delayed = this.isBufferRenderingActive || this.activeExternalOverlay?.isSmoothFrames;
+          const smoothed = delayed ? masks : this.smoother.update(masks, capturedAt, eyesHidden);
+          const smoothedWhiskers = delayed ? whiskers : this.smoother.updateWhiskers(whiskers, capturedAt);
           this.motionPredictor.updateSample(smoothed, capturedAt);
           this.motionPredictor.updateWhiskerSample(smoothedWhiskers, capturedAt);
           this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces, smoothedWhiskers);
@@ -3745,7 +3868,7 @@
       this.mediaObserver = new MediaObserver({
         analyzeFrame: (dataUrl, options) => this.analyzeFrame(dataUrl, options),
         fetchCrossOriginImage: (imageUrl) => this.fetchCrossOriginImage(imageUrl),
-        onMasksUpdated: (syncStats = true) => this.handleMasksUpdated(syncStats),
+        onMasksUpdated: (syncStats, repaint) => this.handleMasksUpdated(syncStats, repaint),
         getSettings: () => this.settings
       });
     }
@@ -3933,8 +4056,8 @@
      * Repaints the overlay canvas and optionally schedules a throttled tab statistics update.
      * Skips stats IPC during high-frequency motion-prediction repaints between video inferences.
      */
-    handleMasksUpdated(syncStats = true) {
-      this.overlayHost.scheduleRender();
+    handleMasksUpdated(syncStats = true, repaint = true) {
+      if (repaint) this.overlayHost.scheduleRender();
       if (!syncStats || this.statsTimer) return;
       this.statsTimer = window.setTimeout(async () => {
         this.statsTimer = 0;

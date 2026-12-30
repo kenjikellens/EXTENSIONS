@@ -56,6 +56,10 @@ var ExtensionSettings = class _ExtensionSettings {
       clipToEyelids: true,
       eyelidMargin: 0.04,
       maskOpacity: 1,
+      whiskerEnabled: false,
+      whiskerColor: "#1c1917",
+      whiskerOpacity: 0.85,
+      whiskerScale: 0.9,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
       videoRenderDimension: 0,
@@ -103,6 +107,10 @@ var ExtensionSettings = class _ExtensionSettings {
     this.clipToEyelids = Boolean(state.clipToEyelids);
     this.eyelidMargin = _ExtensionSettings.clampNumber(state.eyelidMargin, -0.1, 0.25, defaults.eyelidMargin);
     this.maskOpacity = _ExtensionSettings.clampNumber(state.maskOpacity, 0.3, 1, defaults.maskOpacity);
+    this.whiskerEnabled = Boolean(state.whiskerEnabled);
+    this.whiskerColor = /^#[0-9a-f]{6}$/i.test(String(state.whiskerColor ?? "")) ? String(state.whiskerColor).toLowerCase() : defaults.whiskerColor;
+    this.whiskerOpacity = _ExtensionSettings.clampNumber(state.whiskerOpacity, 0.15, 1, defaults.whiskerOpacity);
+    this.whiskerScale = _ExtensionSettings.clampNumber(state.whiskerScale, 0.5, 1.4, defaults.whiskerScale);
     this.maxInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension)) ? Number(state.maxInferenceDimension) : defaults.maxInferenceDimension;
     this.videoInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.videoInferenceDimension)) ? Number(state.videoInferenceDimension) : defaults.videoInferenceDimension;
     this.videoRenderDimension = _ExtensionSettings.VIDEO_RENDER_DIMENSIONS.includes(Number(state.videoRenderDimension)) ? Number(state.videoRenderDimension) : defaults.videoRenderDimension;
@@ -174,6 +182,8 @@ var ExtensionSettings = class _ExtensionSettings {
       this.irisRoundness.toFixed(2),
       this.clipToEyelids ? 1 : 0,
       this.eyelidMargin.toFixed(2),
+      this.whiskerEnabled ? 1 : 0,
+      this.whiskerScale.toFixed(2),
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0
@@ -198,6 +208,10 @@ var ExtensionSettings = class _ExtensionSettings {
       clipToEyelids: this.clipToEyelids,
       eyelidMargin: this.eyelidMargin,
       maskOpacity: this.maskOpacity,
+      whiskerEnabled: this.whiskerEnabled,
+      whiskerColor: this.whiskerColor,
+      whiskerOpacity: this.whiskerOpacity,
+      whiskerScale: this.whiskerScale,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
       videoRenderDimension: this.videoRenderDimension,
@@ -53272,19 +53286,583 @@ var AnalysisPriorityQueue = class _AnalysisPriorityQueue {
   }
 };
 
+// src/shared/WhiskerGeometry.js
+var WhiskerGeometry = class _WhiskerGeometry {
+  static MIN_CHEEK_SPAN_PX = 6;
+  static DEFAULT_THICKNESS_RATIO = 0.0135;
+  static DEFAULT_WHISKER_SCALE = 0.9;
+  static OUTER_REACH_BASE = 0.54;
+  static INNER_OFFSET_RATIO = 0.04;
+  static FAN_STEP_RAD = 15 * Math.PI / 180;
+  /**
+   * Creates a WhiskerGeometry instance holding cheek groups of normalized quadratic strokes and ambient light.
+   * Coordinates stay resolution-independent for seamless rendering across DOM resizes and buffered canvases.
+   */
+  constructor({ cheeks = [], ambientLight = 0.65 } = {}) {
+    this.cheeks = Array.isArray(cheeks) ? cheeks : [];
+    this.ambientLight = Number.isFinite(ambientLight) ? Math.min(1, Math.max(0.15, ambientLight)) : 0.65;
+  }
+  /**
+   * Extracts left and right curved cheek/jaw whisker strokes from a 468-point MediaPipe face or bounding box.
+   * Scales outward cheek span cleanly and hides the far cheek when head yaw turns sharply sideways.
+   */
+  static fromFaceResult(face4, frameWidth, frameHeight, { ambientLight = 0.65, whiskerScale = _WhiskerGeometry.DEFAULT_WHISKER_SCALE } = {}) {
+    const light = typeof ambientLight === "number" ? ambientLight : 0.65;
+    if (!face4 || !frameWidth || !frameHeight) return null;
+    const mesh = Array.isArray(face4.mesh) ? face4.mesh : null;
+    const yawRad = Math.abs(face4?.rotation?.angle?.yaw ?? 0);
+    const scale2 = Math.min(1.4, Math.max(0.5, Number(whiskerScale) || _WhiskerGeometry.DEFAULT_WHISKER_SCALE));
+    const rawCheeks = mesh && mesh.length >= 455 ? _WhiskerGeometry.buildCheeksFromMesh(mesh, frameWidth, frameHeight, scale2) : _WhiskerGeometry.buildFallbackCheeksFromBox(face4, frameWidth, frameHeight, scale2);
+    if (!rawCheeks.length) return null;
+    const maxSpan = Math.max(...rawCheeks.map((cheek) => cheek.spanNorm));
+    const filtered = rawCheeks.filter((cheek) => {
+      if (maxSpan <= 0) return false;
+      if (yawRad >= 0.68 && cheek.spanNorm < maxSpan * 0.45) return false;
+      return cheek.spanNorm >= maxSpan * 0.3;
+    });
+    if (!filtered.length) return null;
+    return new _WhiskerGeometry({ cheeks: filtered, ambientLight: light });
+  }
+  /**
+   * Builds paired left/right radial cheek-to-jaw whisker arcs from MediaPipe 468-point landmarks.
+   * Fans top, middle, and bottom whiskers with identical angular steps around the cheek midline.
+   */
+  static buildCheeksFromMesh(mesh, frameWidth, frameHeight, whiskerScale = 0.9) {
+    const nose = mesh[1] ?? mesh[4];
+    const forehead = mesh[10];
+    const chin = mesh[152];
+    const upDir = _WhiskerGeometry.normalizeUpVector(forehead, chin);
+    const rightOrigin = _WhiskerGeometry.lerpPoint(mesh[203], mesh[205], 0.36);
+    const rightOuter = _WhiskerGeometry.lerpPoint(mesh[147], mesh[93], 0.62);
+    const leftOrigin = _WhiskerGeometry.lerpPoint(mesh[423], mesh[425], 0.36);
+    const leftOuter = _WhiskerGeometry.lerpPoint(mesh[376], mesh[323], 0.62);
+    const specs = [
+      {
+        side: "right",
+        pairs: _WhiskerGeometry.buildSymmetricFanPairs(rightOrigin, rightOuter, upDir, -1)
+      },
+      {
+        side: "left",
+        pairs: _WhiskerGeometry.buildSymmetricFanPairs(leftOrigin, leftOuter, upDir, 1)
+      }
+    ];
+    const cheeks = [];
+    for (const spec of specs) {
+      const cheek = _WhiskerGeometry.buildCheekFromPairs(spec.side, spec.pairs, upDir, nose, frameWidth, frameHeight, whiskerScale);
+      if (cheek) cheeks.push(cheek);
+    }
+    return cheeks;
+  }
+  /**
+   * Generates [inner, outer, arch] stroke pairs fanning outward with equal angular spacing.
+   * Ensures bottom-to-middle and middle-to-top rotations stay balanced across head tilts and poses.
+   */
+  static buildSymmetricFanPairs(origin, outerAnchor, upDir, sideSign) {
+    if (!origin || !outerAnchor) return [];
+    const baseDx = outerAnchor[0] - origin[0];
+    const baseDy = outerAnchor[1] - origin[1];
+    const baseLen = Math.hypot(baseDx, baseDy);
+    if (baseLen < _WhiskerGeometry.MIN_CHEEK_SPAN_PX) return [];
+    const centerTiltRad = -sideSign * (4 * Math.PI / 180);
+    const step = _WhiskerGeometry.FAN_STEP_RAD;
+    const rows = [
+      { startUpOffset: 0.055, angle: centerTiltRad - sideSign * step, lengthMult: 0.94, arch: 0.085 },
+      { startUpOffset: 0, angle: centerTiltRad, lengthMult: 1, arch: 0.06 },
+      { startUpOffset: -0.055, angle: centerTiltRad + sideSign * step, lengthMult: 0.88, arch: 0.035 }
+    ];
+    return rows.map((row) => {
+      const cosA = Math.cos(row.angle);
+      const sinA = Math.sin(row.angle);
+      const rotX = baseDx * cosA - baseDy * sinA;
+      const rotY = baseDx * sinA + baseDy * cosA;
+      const sx2 = origin[0] + upDir[0] * (baseLen * row.startUpOffset);
+      const sy2 = origin[1] + upDir[1] * (baseLen * row.startUpOffset);
+      const ex2 = sx2 + rotX * row.lengthMult;
+      const ey2 = sy2 + rotY * row.lengthMult;
+      return [[sx2, sy2], [ex2, ey2], row.arch];
+    });
+  }
+  /**
+   * Computes normalized whisker strokes from [inner, outer, arch] cheek landmark pairs scaled by whiskerScale.
+   * Ensures strokes remain fine, compact across the cheek/jaw, and carry initial visibleReach = 1.0.
+   */
+  static buildCheekFromPairs(side, pairs, upDir, nose, frameWidth, frameHeight, whiskerScale = 0.9) {
+    const valid = pairs.filter(([inner, outer]) => inner && outer);
+    if (valid.length < 2) return null;
+    let sumX = 0;
+    let sumY = 0;
+    let totalSpanPx = 0;
+    const strokes = [];
+    const outerRatio = Math.min(0.95, _WhiskerGeometry.INNER_OFFSET_RATIO + _WhiskerGeometry.OUTER_REACH_BASE * whiskerScale);
+    for (const [inner, outer, archFactor] of valid) {
+      const dx2 = outer[0] - inner[0];
+      const dy2 = outer[1] - inner[1];
+      const spanPx = Math.hypot(dx2, dy2);
+      if (spanPx < _WhiskerGeometry.MIN_CHEEK_SPAN_PX) continue;
+      if (nose) {
+        const innerDist = Math.hypot(inner[0] - nose[0], inner[1] - nose[1]);
+        const outerDist = Math.hypot(outer[0] - nose[0], outer[1] - nose[1]);
+        if (outerDist <= innerDist * 0.92) continue;
+      }
+      const sx2 = inner[0] + dx2 * _WhiskerGeometry.INNER_OFFSET_RATIO;
+      const sy2 = inner[1] + dy2 * _WhiskerGeometry.INNER_OFFSET_RATIO;
+      const ex2 = inner[0] + dx2 * outerRatio;
+      const ey2 = inner[1] + dy2 * outerRatio;
+      const strokeSpanPx = Math.hypot(ex2 - sx2, ey2 - sy2);
+      const midX = (sx2 + ex2) * 0.5;
+      const midY = (sy2 + ey2) * 0.5;
+      const archPx = strokeSpanPx * archFactor;
+      const cx2 = midX + upDir[0] * archPx;
+      const cy2 = midY + upDir[1] * archPx;
+      sumX += midX / frameWidth;
+      sumY += midY / frameHeight;
+      totalSpanPx += spanPx;
+      strokes.push({
+        start: [sx2 / frameWidth, sy2 / frameHeight],
+        control: [cx2 / frameWidth, cy2 / frameHeight],
+        end: [ex2 / frameWidth, ey2 / frameHeight],
+        visibleReach: 1,
+        widthNorm: Math.min(55e-4, Math.max(9e-4, spanPx * _WhiskerGeometry.DEFAULT_THICKNESS_RATIO / Math.max(frameWidth, frameHeight)))
+      });
+    }
+    if (!strokes.length) return null;
+    const count2 = strokes.length;
+    const avgSpanPx = totalSpanPx / count2;
+    return {
+      side,
+      centerX: sumX / count2,
+      centerY: sumY / count2,
+      spanNorm: avgSpanPx / frameWidth,
+      strokes
+    };
+  }
+  /**
+   * Builds fallback cheek whisker positions from face.box when a full 468-point mesh is unavailable.
+   * Mirrors left and right whisker fans cleanly inside the lower half of the detected face box.
+   */
+  static buildFallbackCheeksFromBox(face4, frameWidth, frameHeight, whiskerScale = 0.9) {
+    const box = face4?.box;
+    if (!Array.isArray(box) || box.length < 4) return [];
+    const [bx2, by2, bw2, bh3] = box;
+    if (bw2 < 12 || bh3 < 12) return [];
+    const upDir = [0, -1];
+    const buildSide = (side, isLeftCheek) => {
+      const sign = isLeftCheek ? 1 : -1;
+      const noseX = bx2 + bw2 * 0.5;
+      const origin = [noseX + sign * bw2 * 0.13, by2 + bh3 * 0.62];
+      const outer = [noseX + sign * bw2 * 0.43, by2 + bh3 * 0.63];
+      const pairs = _WhiskerGeometry.buildSymmetricFanPairs(origin, outer, upDir, sign);
+      return _WhiskerGeometry.buildCheekFromPairs(side, pairs, upDir, [noseX, by2 + bh3 * 0.55], frameWidth, frameHeight, whiskerScale);
+    };
+    return [buildSide("right", false), buildSide("left", true)].filter(Boolean);
+  }
+  /**
+   * Computes a normalized head-up direction vector from chin toward forehead for natural whisker arching.
+   * Defaults to straight screen-up [0, -1] when landmarks are missing or degenerate.
+   */
+  static normalizeUpVector(forehead, chin) {
+    if (!forehead || !chin) return [0, -1];
+    const ux2 = forehead[0] - chin[0];
+    const uy2 = forehead[1] - chin[1];
+    const len = Math.hypot(ux2, uy2);
+    return len > 1 ? [ux2 / len, uy2 / len] : [0, -1];
+  }
+  /**
+   * Linearly interpolates between two [x, y] landmark points with ratio t in [0, 1].
+   * Returns null cleanly if either landmark is missing.
+   */
+  static lerpPoint(a10, b8, t11) {
+    if (!a10 || !b8) return a10 ?? b8 ?? null;
+    return [a10[0] + (b8[0] - a10[0]) * t11, a10[1] + (b8[1] - a10[1]) * t11];
+  }
+  /**
+   * Computes a face centroid in normalized 0..1 coordinates across active cheeks for temporal frame matching.
+   * Returns [0.5, 0.5] when no cheeks are stored.
+   */
+  getCentroid() {
+    if (!this.cheeks.length) return [0.5, 0.5];
+    let sx2 = 0;
+    let sy2 = 0;
+    for (const cheek of this.cheeks) {
+      sx2 += cheek.centerX;
+      sy2 += cheek.centerY;
+    }
+    return [sx2 / this.cheeks.length, sy2 / this.cheeks.length];
+  }
+  /**
+   * Returns a copy of this WhiskerGeometry shifted by normalized (dx, dy) motion prediction offsets.
+   * Leaves internal coordinates untouched.
+   */
+  shiftBy(dx2, dy2) {
+    if (!dx2 && !dy2) return this;
+    return new _WhiskerGeometry({
+      ambientLight: this.ambientLight,
+      cheeks: this.cheeks.map((cheek) => ({
+        ...cheek,
+        centerX: cheek.centerX + dx2,
+        centerY: cheek.centerY + dy2,
+        strokes: cheek.strokes.map((stroke) => ({
+          ...stroke,
+          start: [stroke.start[0] + dx2, stroke.start[1] + dy2],
+          control: [stroke.control[0] + dx2, stroke.control[1] + dy2],
+          end: [stroke.end[0] + dx2, stroke.end[1] + dy2]
+        }))
+      }))
+    });
+  }
+  /**
+   * Converts normalized cheek strokes into pixel coordinates inside contentRect for 2D canvas drawing.
+   * Scales stroke base thickness from the larger of contentRect width/height.
+   */
+  toRenderStrokesPixels(contentRect) {
+    const scaleBase = Math.max(contentRect.width, contentRect.height);
+    return this.cheeks.map((cheek) => ({
+      side: cheek.side,
+      strokes: cheek.strokes.map((stroke) => ({
+        start: [contentRect.x + stroke.start[0] * contentRect.width, contentRect.y + stroke.start[1] * contentRect.height],
+        control: [contentRect.x + stroke.control[0] * contentRect.width, contentRect.y + stroke.control[1] * contentRect.height],
+        end: [contentRect.x + stroke.end[0] * contentRect.width, contentRect.y + stroke.end[1] * contentRect.height],
+        visibleReach: Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1,
+        widthPx: Math.max(0.85, stroke.widthNorm * scaleBase)
+      }))
+    }));
+  }
+  /**
+   * Linearly interpolates lists of WhiskerGeometry objects between prevList and nextList at factor alpha.
+   * Matches corresponding faces by centroid proximity and matching cheek side names.
+   */
+  static interpolateList(prevList, nextList, alpha2) {
+    const prev = Array.isArray(prevList) ? prevList : [];
+    const next = Array.isArray(nextList) ? nextList : [];
+    const t11 = Math.min(1, Math.max(0, Number(alpha2) || 0));
+    if (!prev.length) return t11 > 0.5 ? next : [];
+    if (!next.length) return t11 < 0.5 ? prev : [];
+    const usedNext = /* @__PURE__ */ new Set();
+    const result = [];
+    for (const item of prev) {
+      const [px2, py2] = item.getCentroid();
+      let bestMatch = null;
+      let bestDist = 0.22;
+      for (const candidate of next) {
+        if (usedNext.has(candidate)) continue;
+        const [nx2, ny2] = candidate.getCentroid();
+        const dist = Math.hypot(nx2 - px2, ny2 - py2);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          bestMatch = candidate;
+        }
+      }
+      if (!bestMatch) {
+        if (t11 < 0.5) result.push(item);
+        continue;
+      }
+      usedNext.add(bestMatch);
+      result.push(_WhiskerGeometry.interpolatePair(item, bestMatch, t11));
+    }
+    for (const candidate of next) {
+      if (!usedNext.has(candidate) && t11 >= 0.5) {
+        result.push(candidate);
+      }
+    }
+    return result;
+  }
+  /**
+   * Blends every matching cheek stroke between two WhiskerGeometry instances at ratio t.
+   * Falls back cleanly to discrete selection when cheek sides or stroke counts differ.
+   */
+  static interpolatePair(prev, next, t11) {
+    const mergedCheeks = [];
+    for (const pCheek of prev.cheeks) {
+      const nCheek = next.cheeks.find((candidate) => candidate.side === pCheek.side);
+      if (!nCheek || pCheek.strokes.length !== nCheek.strokes.length) {
+        if (t11 < 0.5) mergedCheeks.push(pCheek);
+        continue;
+      }
+      mergedCheeks.push({
+        side: pCheek.side,
+        centerX: pCheek.centerX + (nCheek.centerX - pCheek.centerX) * t11,
+        centerY: pCheek.centerY + (nCheek.centerY - pCheek.centerY) * t11,
+        spanNorm: pCheek.spanNorm + (nCheek.spanNorm - pCheek.spanNorm) * t11,
+        strokes: pCheek.strokes.map((ps3, idx) => {
+          const ns3 = nCheek.strokes[idx];
+          const psReach = ps3.visibleReach ?? 1;
+          const nsReach = ns3.visibleReach ?? 1;
+          return {
+            start: [ps3.start[0] + (ns3.start[0] - ps3.start[0]) * t11, ps3.start[1] + (ns3.start[1] - ps3.start[1]) * t11],
+            control: [ps3.control[0] + (ns3.control[0] - ps3.control[0]) * t11, ps3.control[1] + (ns3.control[1] - ps3.control[1]) * t11],
+            end: [ps3.end[0] + (ns3.end[0] - ps3.end[0]) * t11, ps3.end[1] + (ns3.end[1] - ps3.end[1]) * t11],
+            visibleReach: psReach + (nsReach - psReach) * t11,
+            widthNorm: ps3.widthNorm + (ns3.widthNorm - ps3.widthNorm) * t11
+          };
+        })
+      });
+    }
+    for (const nCheek of next.cheeks) {
+      if (!mergedCheeks.some((c8) => c8.side === nCheek.side) && t11 >= 0.5) {
+        mergedCheeks.push(nCheek);
+      }
+    }
+    return new _WhiskerGeometry({
+      cheeks: mergedCheeks,
+      ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t11
+    });
+  }
+  /**
+   * Serializes this WhiskerGeometry into a plain JSON object for Chrome runtime messaging.
+   * Preserves cheek groups, normalized stroke curves, and ambientLight.
+   */
+  toPlainObject() {
+    return {
+      cheeks: this.cheeks,
+      ambientLight: this.ambientLight
+    };
+  }
+  /**
+   * Hydrates a WhiskerGeometry instance from a plain IPC payload, or returns null when invalid.
+   * Validates cheek stroke arrays before constructing geometry.
+   */
+  static fromPlainObject(raw) {
+    if (!raw || !Array.isArray(raw.cheeks) || raw.cheeks.length === 0) return null;
+    return new _WhiskerGeometry({
+      cheeks: raw.cheeks,
+      ambientLight: Number(raw.ambientLight ?? 0.65)
+    });
+  }
+};
+
+// src/offscreen/WhiskerSkinVisibility.js
+var WhiskerSkinVisibility = class _WhiskerSkinVisibility {
+  static SAMPLES_PER_STROKE = 9;
+  static MAX_SKIN_LUMA_DROP = 44;
+  static MAX_SKIN_LUMA_RISE = 65;
+  static MAX_SKIN_CHROMA_DIFF = 26;
+  /**
+   * Initializes reusable offscreen canvas state for batched facial skin and stroke sampling.
+   * Avoids allocating temporary DOM canvases on every frame.
+   */
+  constructor() {
+    this.canvas = null;
+    this.ctx = null;
+  }
+  /**
+   * Evaluates each face's whisker strokes against actual pixel data and trims strokes occluded by hair.
+   * Returns updated WhiskerGeometry instances whose visibleReach stops smoothly before hair boundaries.
+   */
+  filterOccluded(source, faceWhiskerPairs, width, height) {
+    if (!source || !Array.isArray(faceWhiskerPairs) || !faceWhiskerPairs.length || !width || !height) {
+      return faceWhiskerPairs.map((pair) => pair.geometry).filter(Boolean);
+    }
+    const ctx = this.ensureContext();
+    if (!ctx) return faceWhiskerPairs.map((pair) => pair.geometry).filter(Boolean);
+    const results = [];
+    for (const { face: face4, geometry } of faceWhiskerPairs) {
+      if (!geometry) continue;
+      const trimmed = this.evaluateFaceWhiskers(ctx, source, face4, geometry, width, height);
+      if (trimmed) results.push(trimmed);
+    }
+    return results;
+  }
+  /**
+   * Lazily allocates a tiny 2D sampling canvas with willReadFrequently enabled.
+   * Returns null in headless Node environments lacking document.createElement.
+   */
+  ensureContext() {
+    if (this.ctx) return this.ctx;
+    if (typeof document === "undefined") return null;
+    this.canvas = document.createElement("canvas");
+    this.canvas.height = 1;
+    this.ctx = this.canvas.getContext("2d", { willReadFrequently: true });
+    return this.ctx;
+  }
+  /**
+   * Samples nasal-bridge and inner-cheek reference skin plus points along every whisker stroke in one readback.
+   * Computes skin continuity per stroke and clips or drops segments masked by hair strands.
+   */
+  evaluateFaceWhiskers(ctx, source, face4, geometry, width, height) {
+    const refPoints = _WhiskerSkinVisibility.getSkinReferencePoints(face4, width, height);
+    const strokeSampleList = [];
+    for (const cheek of geometry.cheeks) {
+      for (const stroke of cheek.strokes) {
+        strokeSampleList.push(_WhiskerSkinVisibility.sampleStrokePoints(stroke, width, height));
+      }
+    }
+    const totalPoints = refPoints.length + strokeSampleList.length * _WhiskerSkinVisibility.SAMPLES_PER_STROKE;
+    if (!totalPoints || refPoints.length < 2) return geometry;
+    try {
+      if (ctx.canvas.width !== totalPoints) ctx.canvas.width = totalPoints;
+      ctx.clearRect(0, 0, totalPoints, 1);
+      let col = 0;
+      for (const [px2, py2] of refPoints) {
+        this.drawSamplePixel(ctx, source, col++, px2, py2, width, height);
+      }
+      for (const pts of strokeSampleList) {
+        for (const [px2, py2] of pts) {
+          this.drawSamplePixel(ctx, source, col++, px2, py2, width, height);
+        }
+      }
+      const data = ctx.getImageData(0, 0, totalPoints, 1).data;
+      const refSkin = _WhiskerSkinVisibility.computeMedianSkinProfile(data, 0, refPoints.length);
+      if (!refSkin) return geometry;
+      let cursor = refPoints.length;
+      const updatedCheeks = [];
+      for (const cheek of geometry.cheeks) {
+        const updatedStrokes = [];
+        for (const stroke of cheek.strokes) {
+          const offset = cursor;
+          cursor += _WhiskerSkinVisibility.SAMPLES_PER_STROKE;
+          const visibleReach = _WhiskerSkinVisibility.computeVisibleReach(
+            data,
+            offset,
+            _WhiskerSkinVisibility.SAMPLES_PER_STROKE,
+            refSkin
+          );
+          if (visibleReach >= 0.3) {
+            updatedStrokes.push({ ...stroke, visibleReach });
+          }
+        }
+        if (updatedStrokes.length > 0) {
+          updatedCheeks.push({ ...cheek, strokes: updatedStrokes });
+        }
+      }
+      if (!updatedCheeks.length) return null;
+      return new WhiskerGeometry({ cheeks: updatedCheeks, ambientLight: geometry.ambientLight });
+    } catch {
+      return geometry;
+    }
+  }
+  /**
+   * Copies a 3x3 pixel patch downsampled to 1x1 so single-pixel pores or noise do not trigger false hair hits.
+   * Clamps coordinates strictly inside source bounds.
+   */
+  drawSamplePixel(ctx, source, col, px2, py2, width, height) {
+    const sx2 = Math.max(0, Math.min(width - 3, Math.round(px2 - 1)));
+    const sy2 = Math.max(0, Math.min(height - 3, Math.round(py2 - 1)));
+    ctx.drawImage(source, sx2, sy2, 3, 3, col, 0, 1, 1);
+  }
+  /**
+   * Collects exposed central facial skin coordinates (nose bridge, mid-cheek apples) for baseline skin tone.
+   * Uses median aggregation later so isolated hair wisps or specular glare cannot skew the reference.
+   */
+  static getSkinReferencePoints(face4, width, height) {
+    const mesh = Array.isArray(face4?.mesh) ? face4.mesh : null;
+    if (mesh && mesh.length >= 430) {
+      const indices = [6, 197, 5, 4, 101, 330, 50, 280];
+      return indices.map((idx) => mesh[idx]).filter(Boolean).map(([x8, y10]) => [x8, y10]);
+    }
+    const box = face4?.box;
+    if (!Array.isArray(box) || box.length < 4) return [];
+    const [bx2, by2, bw2, bh3] = box;
+    return [
+      [bx2 + bw2 * 0.5, by2 + bh3 * 0.48],
+      [bx2 + bw2 * 0.42, by2 + bh3 * 0.55],
+      [bx2 + bw2 * 0.58, by2 + bh3 * 0.55],
+      [bx2 + bw2 * 0.5, by2 + bh3 * 0.38]
+    ].map(([x8, y10]) => [Math.max(0, Math.min(width - 1, x8)), Math.max(0, Math.min(height - 1, y10))]);
+  }
+  /**
+   * Samples SAMPLES_PER_STROKE evenly spaced points along a quadratic Bezier whisker stroke in pixels.
+   * Starts at inner cheek (t = 0) and walks toward the outer jawline (t = 1).
+   */
+  static sampleStrokePoints(stroke, width, height) {
+    const points = [];
+    const count2 = _WhiskerSkinVisibility.SAMPLES_PER_STROKE;
+    for (let i10 = 0; i10 < count2; i10++) {
+      const t11 = i10 / (count2 - 1);
+      const u8 = 1 - t11;
+      const nx2 = u8 * u8 * stroke.start[0] + 2 * u8 * t11 * stroke.control[0] + t11 * t11 * stroke.end[0];
+      const ny2 = u8 * u8 * stroke.start[1] + 2 * u8 * t11 * stroke.control[1] + t11 * t11 * stroke.end[1];
+      points.push([nx2 * width, ny2 * height]);
+    }
+    return points;
+  }
+  /**
+   * Computes a robust median YCbCr skin color profile from reference facial pixels.
+   * Ignores transparent pixels and returns null when valid samples are insufficient.
+   */
+  static computeMedianSkinProfile(data, startCol, count2) {
+    const samples = [];
+    for (let i10 = 0; i10 < count2; i10++) {
+      const p8 = (startCol + i10) * 4;
+      if (data[p8 + 3] < 200) continue;
+      samples.push(_WhiskerSkinVisibility.rgbToYCbCr(data[p8], data[p8 + 1], data[p8 + 2]));
+    }
+    if (!samples.length) return null;
+    const mid = Math.floor(samples.length / 2);
+    const sortBy = (idx) => [...samples].sort((a10, b8) => a10[idx] - b8[idx])[mid][idx];
+    return [sortBy(0), sortBy(1), sortBy(2)];
+  }
+  /**
+   * Walks sample pixels along one whisker from inner cheek outward and returns normalized visibleReach in [0, 1].
+   * Stops cleanly right before consecutive non-skin pixels (hair locks, hands, or mic) cover the cheek.
+   */
+  static computeVisibleReach(data, startCol, count2, skinYCbCr) {
+    const isSkinAt = (idx) => {
+      const p8 = (startCol + idx) * 4;
+      if (data[p8 + 3] < 200) return true;
+      const [y10, cb, cr3] = _WhiskerSkinVisibility.rgbToYCbCr(data[p8], data[p8 + 1], data[p8 + 2]);
+      const lumaDiff = y10 - skinYCbCr[0];
+      if (lumaDiff < -_WhiskerSkinVisibility.MAX_SKIN_LUMA_DROP || lumaDiff > _WhiskerSkinVisibility.MAX_SKIN_LUMA_RISE) {
+        return false;
+      }
+      const chromaDist = Math.hypot(cb - skinYCbCr[1], cr3 - skinYCbCr[2]);
+      return chromaDist <= _WhiskerSkinVisibility.MAX_SKIN_CHROMA_DIFF;
+    };
+    if (!isSkinAt(0) && !isSkinAt(1)) {
+      return 0;
+    }
+    let lastVisibleIndex = count2 - 1;
+    let consecutiveBlocked = 0;
+    for (let i10 = 1; i10 < count2; i10++) {
+      if (isSkinAt(i10)) {
+        consecutiveBlocked = 0;
+        continue;
+      }
+      consecutiveBlocked += 1;
+      if (consecutiveBlocked >= 2 || i10 >= 3 && _WhiskerSkinVisibility.isStrongHairStep(data, startCol + i10, skinYCbCr)) {
+        lastVisibleIndex = Math.max(0, i10 - consecutiveBlocked);
+        break;
+      }
+    }
+    if (lastVisibleIndex <= 1) return 0;
+    return Math.min(1, (lastVisibleIndex + 0.35) / (count2 - 1));
+  }
+  /**
+   * Detects sharp luminance or chroma discontinuities characteristic of dark or dyed hair strands over skin.
+   * Differentiates genuine hair occlusion from soft jawline contour shading.
+   */
+  static isStrongHairStep(data, col, skinYCbCr) {
+    const p8 = col * 4;
+    const [y10, cb, cr3] = _WhiskerSkinVisibility.rgbToYCbCr(data[p8], data[p8 + 1], data[p8 + 2]);
+    const lumaDrop = skinYCbCr[0] - y10;
+    const chromaDist = Math.hypot(cb - skinYCbCr[1], cr3 - skinYCbCr[2]);
+    return lumaDrop >= 62 || chromaDist >= 34;
+  }
+  /**
+   * Converts RGB bytes into perceptual ITU-R BT.601 [Y, Cb, Cr] channels for illumination-tolerant skin matching.
+   * Separates brightness shadows (Y) from skin hue/chrominance (Cb, Cr).
+   */
+  static rgbToYCbCr(r16, g8, b8) {
+    const y10 = 0.299 * r16 + 0.587 * g8 + 0.114 * b8;
+    const cb = 128 - 0.168736 * r16 - 0.331264 * g8 + 0.5 * b8;
+    const cr3 = 128 + 0.5 * r16 - 0.418688 * g8 - 0.081312 * b8;
+    return [y10, cb, cr3];
+  }
+};
+
 // src/offscreen/OffscreenAnalyzer.js
 var OffscreenAnalyzer = class {
   /**
    * Initializes the analyzer with MediaPipe landmarker, Human fallback/gender engine, decoder, and occlusion filter.
    * Serializing requests prevents concurrent GPU tensor allocation spikes across tabs.
    */
-  constructor(engine = new HumanInferenceEngine(), decoder = new ImageFrameDecoder(), genderTracker = new VideoGenderTracker(), lightingSampler = new EyeLightingSampler(), landmarkerEngine = new MediaPipeLandmarkerEngine(), eyeVisibility = new EyeVisibility()) {
+  constructor(engine = new HumanInferenceEngine(), decoder = new ImageFrameDecoder(), genderTracker = new VideoGenderTracker(), lightingSampler = new EyeLightingSampler(), landmarkerEngine = new MediaPipeLandmarkerEngine(), eyeVisibility = new EyeVisibility(), whiskerVisibility = new WhiskerSkinVisibility()) {
     this.engine = engine;
     this.landmarkerEngine = landmarkerEngine;
     this.decoder = decoder;
     this.genderTracker = genderTracker;
     this.lightingSampler = lightingSampler;
     this.eyeVisibility = eyeVisibility;
+    this.whiskerVisibility = whiskerVisibility;
     this.mediaPipeUnavailable = false;
     this.lastStatusReportAt = 0;
     this.priorityQueue = new AnalysisPriorityQueue(
@@ -53334,6 +53912,8 @@ var OffscreenAnalyzer = class {
     irisRoundness,
     clipToEyelids,
     eyelidMargin,
+    whiskerEnabled = false,
+    whiskerScale = 0.9,
     maxInferenceDimension,
     backend,
     debugOverlay
@@ -53400,6 +53980,18 @@ var OffscreenAnalyzer = class {
       geometry.scleraRgb = appearance.scleraRgb;
       return geometry.toPlainObject();
     });
+    const avgLight = masks.length ? masks.reduce((sum, item) => sum + (item.ambientLight ?? 0.65), 0) / masks.length : 0.65;
+    let whiskers = [];
+    if (whiskerEnabled) {
+      const pairs = matchingFaces.map((face4) => ({
+        face: face4,
+        geometry: WhiskerGeometry.fromFaceResult(face4, width, height, {
+          ambientLight: avgLight,
+          whiskerScale
+        })
+      })).filter((pair) => Boolean(pair.geometry));
+      whiskers = this.whiskerVisibility.filterOccluded(canvas3, pairs, width, height).map((geometry) => geometry.toPlainObject());
+    }
     const debugFaces = debugOverlay ? allFaces.map((face4) => this.buildDebugFaceRecord(face4, width, height, filter.isTargetFace(face4))) : [];
     await this.reportStatus({
       activeBackend,
@@ -53408,6 +54000,7 @@ var OffscreenAnalyzer = class {
     });
     return {
       masks,
+      whiskers,
       femaleFaceCount: matchingFaces.length,
       debugFaces,
       activeBackend,

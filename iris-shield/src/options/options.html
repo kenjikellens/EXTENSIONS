@@ -145,6 +145,43 @@
           </span>
           <input id="clip-eyelids" class="switch-input" type="checkbox" switch>
         </label>
+
+        <label class="toggle-row" for="whisker-enabled">
+          <span class="toggle-copy">
+            <span class="field-label">Whisker paint (snorharen over kaken)</span>
+            <span class="field-hint">Tekent gebogen snorharen over de wangen en kaaklijn van gedetecteerde gezichten.</span>
+          </span>
+          <input id="whisker-enabled" class="switch-input" type="checkbox" switch>
+        </label>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="whisker-color">Whisker kleur</label>
+            <output id="whisker-color-out" class="field-value" for="whisker-color">#1C1917</output>
+          </div>
+          <div class="color-row">
+            <input id="whisker-color" class="color-input" type="color" value="#1c1917">
+            <p class="field-hint">Kies de verfkleur van de snorharen op de wangen en kaken.</p>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="whisker-opacity">Whisker dekking (opacity)</label>
+            <output id="whisker-opacity-out" class="field-value" for="whisker-opacity">85%</output>
+          </div>
+          <input id="whisker-opacity" class="range-input" type="range" min="15" max="100" step="5">
+          <p class="field-hint">Regelt hoe doorschijnend de snorharen op de huid worden getekend.</p>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label class="field-label" for="whisker-scale">Whisker breedte</label>
+            <output id="whisker-scale-out" class="field-value" for="whisker-scale">0.90x</output>
+          </div>
+          <input id="whisker-scale" class="range-input" type="range" min="0.50" max="1.40" step="0.05">
+          <p class="field-hint">Past aan hoe ver de snorharen over de wangen en kaken lopen (stopt automatisch achter haar).</p>
+        </div>
       </section>
 
       <section class="card" aria-labelledby="heading-performance">

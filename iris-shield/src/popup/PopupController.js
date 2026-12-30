@@ -16,6 +16,7 @@ export class PopupController {
     this.elements = {
       globalToggle: document.getElementById('global-toggle'),
       siteToggle: document.getElementById('site-toggle'),
+      whiskerToggle: document.getElementById('whisker-toggle'),
       currentHost: document.getElementById('current-host'),
       statusBadge: document.getElementById('status-badge'),
       statFaces: document.getElementById('stat-faces'),
@@ -49,6 +50,9 @@ export class PopupController {
     this.elements.siteToggle.addEventListener('change', async () => {
       await this.handleSiteToggle();
     });
+    this.elements.whiskerToggle.addEventListener('change', async () => {
+      await this.handleWhiskerToggle();
+    });
     this.elements.openOptions.addEventListener('click', async () => {
       await chrome.runtime.openOptionsPage();
     });
@@ -60,7 +64,7 @@ export class PopupController {
    */
   applySwitchFallbackIfNeeded() {
     if ('switch' in HTMLInputElement.prototype) return;
-    for (const input of [this.elements.globalToggle, this.elements.siteToggle]) {
+    for (const input of [this.elements.globalToggle, this.elements.siteToggle, this.elements.whiskerToggle]) {
       input.setAttribute('role', 'switch');
       input.classList.add('switch-fallback');
     }
@@ -102,6 +106,16 @@ export class PopupController {
   }
 
   /**
+   * Persists the whisker paint toggle state and updates popup switch accessibility state.
+   * Writes updated settings to chrome.storage.local so active tabs show or hide whiskers immediately.
+   */
+  async handleWhiskerToggle() {
+    this.settings.whiskerEnabled = this.elements.whiskerToggle.checked;
+    await this.settings.saveToStorage();
+    this.renderSettings();
+  }
+
+  /**
    * Updates switch values, accessibility attributes, host label, and status badge in the popup DOM.
    * Disables the per-site switch when the global switch is off or on non-web tabs.
    */
@@ -113,6 +127,10 @@ export class PopupController {
     this.elements.siteToggle.disabled = !this.settings.enabled || !this.currentHost;
     this.elements.siteToggle.checked = isHostActive && Boolean(this.currentHost);
     this.elements.siteToggle.setAttribute('aria-checked', String(this.elements.siteToggle.checked));
+
+    this.elements.whiskerToggle.disabled = !this.settings.enabled;
+    this.elements.whiskerToggle.checked = this.settings.whiskerEnabled;
+    this.elements.whiskerToggle.setAttribute('aria-checked', String(this.settings.whiskerEnabled));
 
     this.elements.currentHost.textContent = this.currentHost || 'Niet beschikbaar op deze pagina';
     this.elements.statusBadge.textContent = isHostActive ? 'Actief' : 'Gepauzeerd';

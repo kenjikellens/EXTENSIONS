@@ -1,6 +1,7 @@
 import { MediaCoordinateMapper } from './MediaCoordinateMapper.js';
 import { IrisEyeRenderer } from '../shared/IrisEyeRenderer.js';
 import { DebugOverlayRenderer } from '../shared/DebugOverlayRenderer.js';
+import { WhiskerRenderer } from '../shared/WhiskerRenderer.js';
 
 /**
  * Renders black iris masks and optional debug boxes over visible media inside a Shadow DOM canvas.
@@ -131,6 +132,9 @@ export class OverlayCanvasHost {
       irisEdgeFade = 0.35,
       irisStyle = 'black',
       irisHeartColor = '#ff4d8d',
+      whiskerEnabled = false,
+      whiskerColor = '#1c1917',
+      whiskerOpacity = 0.85,
       debugOverlay = false,
       debugShowBoxes = true,
       debugShowFaceMesh = true,
@@ -145,8 +149,9 @@ export class OverlayCanvasHost {
     for (const target of targets) {
       if (!target.isVisible || !target.shouldDrawOnOverlayHost()) continue;
       const renderMasks = hideMasksForDebug ? [] : target.getRenderableMasks(now);
+      const renderWhiskers = !hideMasksForDebug && whiskerEnabled ? target.getRenderableWhiskers(now) : [];
       const renderDebugFaces = debugOverlay ? target.getDebugFaces(now) : [];
-      const hasContent = renderMasks.length > 0 || renderDebugFaces.length > 0;
+      const hasContent = renderMasks.length > 0 || renderWhiskers.length > 0 || renderDebugFaces.length > 0;
       if (!hasContent) continue;
 
       const rect = target.element.getBoundingClientRect();
@@ -165,12 +170,14 @@ export class OverlayCanvasHost {
         computedStyle.objectPosition ?? '50% 50%',
       );
 
-      if (renderMasks.length > 0) {
-        this.drawTargetMasks(ctx, renderMasks, rect, contentRect, {
+      if (renderMasks.length > 0 || renderWhiskers.length > 0) {
+        this.drawTargetMasks(ctx, renderMasks, renderWhiskers, rect, contentRect, {
           maskOpacity,
           borderFade: irisEdgeFade,
           irisStyle,
           irisHeartColor,
+          whiskerColor,
+          whiskerOpacity,
         });
       }
       if (renderDebugFaces.length > 0) {
@@ -185,16 +192,21 @@ export class OverlayCanvasHost {
   }
 
   /**
-   * Draws all iris masks belonging to one media element clipped to its viewport box and eyelid contours.
-   * Passes opacity and border transparency fade options cleanly to IrisEyeRenderer.
+   * Draws all iris masks and cheek whiskers for one media element clipped to its viewport box.
+   * Delegates eye painting to IrisEyeRenderer and cheek stroke painting to WhiskerRenderer.
    */
-  drawTargetMasks(ctx, masks, rect, contentRect, renderOptions) {
-    if (!masks.length) return;
+  drawTargetMasks(ctx, masks, whiskers, rect, contentRect, renderOptions) {
+    if (!masks.length && !whiskers.length) return;
     ctx.save();
     ctx.beginPath();
     ctx.rect(rect.left, rect.top, rect.width, rect.height);
     ctx.clip();
-    IrisEyeRenderer.drawIrisMasks(ctx, masks, contentRect, renderOptions);
+    if (masks.length > 0) {
+      IrisEyeRenderer.drawIrisMasks(ctx, masks, contentRect, renderOptions);
+    }
+    if (whiskers.length > 0) {
+      WhiskerRenderer.drawWhiskers(ctx, whiskers, contentRect, renderOptions);
+    }
     ctx.restore();
   }
 

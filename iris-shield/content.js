@@ -24,6 +24,10 @@
         clipToEyelids: true,
         eyelidMargin: 0.04,
         maskOpacity: 1,
+        whiskerEnabled: false,
+        whiskerColor: "#1c1917",
+        whiskerOpacity: 0.85,
+        whiskerScale: 0.9,
         maxInferenceDimension: 1280,
         videoInferenceDimension: 640,
         videoRenderDimension: 0,
@@ -71,6 +75,10 @@
       this.clipToEyelids = Boolean(state.clipToEyelids);
       this.eyelidMargin = _ExtensionSettings.clampNumber(state.eyelidMargin, -0.1, 0.25, defaults.eyelidMargin);
       this.maskOpacity = _ExtensionSettings.clampNumber(state.maskOpacity, 0.3, 1, defaults.maskOpacity);
+      this.whiskerEnabled = Boolean(state.whiskerEnabled);
+      this.whiskerColor = /^#[0-9a-f]{6}$/i.test(String(state.whiskerColor ?? "")) ? String(state.whiskerColor).toLowerCase() : defaults.whiskerColor;
+      this.whiskerOpacity = _ExtensionSettings.clampNumber(state.whiskerOpacity, 0.15, 1, defaults.whiskerOpacity);
+      this.whiskerScale = _ExtensionSettings.clampNumber(state.whiskerScale, 0.5, 1.4, defaults.whiskerScale);
       this.maxInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension)) ? Number(state.maxInferenceDimension) : defaults.maxInferenceDimension;
       this.videoInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.videoInferenceDimension)) ? Number(state.videoInferenceDimension) : defaults.videoInferenceDimension;
       this.videoRenderDimension = _ExtensionSettings.VIDEO_RENDER_DIMENSIONS.includes(Number(state.videoRenderDimension)) ? Number(state.videoRenderDimension) : defaults.videoRenderDimension;
@@ -142,6 +150,8 @@
         this.irisRoundness.toFixed(2),
         this.clipToEyelids ? 1 : 0,
         this.eyelidMargin.toFixed(2),
+        this.whiskerEnabled ? 1 : 0,
+        this.whiskerScale.toFixed(2),
         this.maxInferenceDimension,
         this.backend,
         this.debugOverlay ? 1 : 0
@@ -166,6 +176,10 @@
         clipToEyelids: this.clipToEyelids,
         eyelidMargin: this.eyelidMargin,
         maskOpacity: this.maskOpacity,
+        whiskerEnabled: this.whiskerEnabled,
+        whiskerColor: this.whiskerColor,
+        whiskerOpacity: this.whiskerOpacity,
+        whiskerScale: this.whiskerScale,
         maxInferenceDimension: this.maxInferenceDimension,
         videoInferenceDimension: this.videoInferenceDimension,
         videoRenderDimension: this.videoRenderDimension,
@@ -473,6 +487,350 @@
     }
   };
 
+  // src/shared/WhiskerGeometry.js
+  var WhiskerGeometry = class _WhiskerGeometry {
+    static MIN_CHEEK_SPAN_PX = 6;
+    static DEFAULT_THICKNESS_RATIO = 0.0135;
+    static DEFAULT_WHISKER_SCALE = 0.9;
+    static OUTER_REACH_BASE = 0.54;
+    static INNER_OFFSET_RATIO = 0.04;
+    static FAN_STEP_RAD = 15 * Math.PI / 180;
+    /**
+     * Creates a WhiskerGeometry instance holding cheek groups of normalized quadratic strokes and ambient light.
+     * Coordinates stay resolution-independent for seamless rendering across DOM resizes and buffered canvases.
+     */
+    constructor({ cheeks = [], ambientLight = 0.65 } = {}) {
+      this.cheeks = Array.isArray(cheeks) ? cheeks : [];
+      this.ambientLight = Number.isFinite(ambientLight) ? Math.min(1, Math.max(0.15, ambientLight)) : 0.65;
+    }
+    /**
+     * Extracts left and right curved cheek/jaw whisker strokes from a 468-point MediaPipe face or bounding box.
+     * Scales outward cheek span cleanly and hides the far cheek when head yaw turns sharply sideways.
+     */
+    static fromFaceResult(face, frameWidth, frameHeight, { ambientLight = 0.65, whiskerScale = _WhiskerGeometry.DEFAULT_WHISKER_SCALE } = {}) {
+      const light = typeof ambientLight === "number" ? ambientLight : 0.65;
+      if (!face || !frameWidth || !frameHeight) return null;
+      const mesh = Array.isArray(face.mesh) ? face.mesh : null;
+      const yawRad = Math.abs(face?.rotation?.angle?.yaw ?? 0);
+      const scale = Math.min(1.4, Math.max(0.5, Number(whiskerScale) || _WhiskerGeometry.DEFAULT_WHISKER_SCALE));
+      const rawCheeks = mesh && mesh.length >= 455 ? _WhiskerGeometry.buildCheeksFromMesh(mesh, frameWidth, frameHeight, scale) : _WhiskerGeometry.buildFallbackCheeksFromBox(face, frameWidth, frameHeight, scale);
+      if (!rawCheeks.length) return null;
+      const maxSpan = Math.max(...rawCheeks.map((cheek) => cheek.spanNorm));
+      const filtered = rawCheeks.filter((cheek) => {
+        if (maxSpan <= 0) return false;
+        if (yawRad >= 0.68 && cheek.spanNorm < maxSpan * 0.45) return false;
+        return cheek.spanNorm >= maxSpan * 0.3;
+      });
+      if (!filtered.length) return null;
+      return new _WhiskerGeometry({ cheeks: filtered, ambientLight: light });
+    }
+    /**
+     * Builds paired left/right radial cheek-to-jaw whisker arcs from MediaPipe 468-point landmarks.
+     * Fans top, middle, and bottom whiskers with identical angular steps around the cheek midline.
+     */
+    static buildCheeksFromMesh(mesh, frameWidth, frameHeight, whiskerScale = 0.9) {
+      const nose = mesh[1] ?? mesh[4];
+      const forehead = mesh[10];
+      const chin = mesh[152];
+      const upDir = _WhiskerGeometry.normalizeUpVector(forehead, chin);
+      const rightOrigin = _WhiskerGeometry.lerpPoint(mesh[203], mesh[205], 0.36);
+      const rightOuter = _WhiskerGeometry.lerpPoint(mesh[147], mesh[93], 0.62);
+      const leftOrigin = _WhiskerGeometry.lerpPoint(mesh[423], mesh[425], 0.36);
+      const leftOuter = _WhiskerGeometry.lerpPoint(mesh[376], mesh[323], 0.62);
+      const specs = [
+        {
+          side: "right",
+          pairs: _WhiskerGeometry.buildSymmetricFanPairs(rightOrigin, rightOuter, upDir, -1)
+        },
+        {
+          side: "left",
+          pairs: _WhiskerGeometry.buildSymmetricFanPairs(leftOrigin, leftOuter, upDir, 1)
+        }
+      ];
+      const cheeks = [];
+      for (const spec of specs) {
+        const cheek = _WhiskerGeometry.buildCheekFromPairs(spec.side, spec.pairs, upDir, nose, frameWidth, frameHeight, whiskerScale);
+        if (cheek) cheeks.push(cheek);
+      }
+      return cheeks;
+    }
+    /**
+     * Generates [inner, outer, arch] stroke pairs fanning outward with equal angular spacing.
+     * Ensures bottom-to-middle and middle-to-top rotations stay balanced across head tilts and poses.
+     */
+    static buildSymmetricFanPairs(origin, outerAnchor, upDir, sideSign) {
+      if (!origin || !outerAnchor) return [];
+      const baseDx = outerAnchor[0] - origin[0];
+      const baseDy = outerAnchor[1] - origin[1];
+      const baseLen = Math.hypot(baseDx, baseDy);
+      if (baseLen < _WhiskerGeometry.MIN_CHEEK_SPAN_PX) return [];
+      const centerTiltRad = -sideSign * (4 * Math.PI / 180);
+      const step = _WhiskerGeometry.FAN_STEP_RAD;
+      const rows = [
+        { startUpOffset: 0.055, angle: centerTiltRad - sideSign * step, lengthMult: 0.94, arch: 0.085 },
+        { startUpOffset: 0, angle: centerTiltRad, lengthMult: 1, arch: 0.06 },
+        { startUpOffset: -0.055, angle: centerTiltRad + sideSign * step, lengthMult: 0.88, arch: 0.035 }
+      ];
+      return rows.map((row) => {
+        const cosA = Math.cos(row.angle);
+        const sinA = Math.sin(row.angle);
+        const rotX = baseDx * cosA - baseDy * sinA;
+        const rotY = baseDx * sinA + baseDy * cosA;
+        const sx = origin[0] + upDir[0] * (baseLen * row.startUpOffset);
+        const sy = origin[1] + upDir[1] * (baseLen * row.startUpOffset);
+        const ex = sx + rotX * row.lengthMult;
+        const ey = sy + rotY * row.lengthMult;
+        return [[sx, sy], [ex, ey], row.arch];
+      });
+    }
+    /**
+     * Computes normalized whisker strokes from [inner, outer, arch] cheek landmark pairs scaled by whiskerScale.
+     * Ensures strokes remain fine, compact across the cheek/jaw, and carry initial visibleReach = 1.0.
+     */
+    static buildCheekFromPairs(side, pairs, upDir, nose, frameWidth, frameHeight, whiskerScale = 0.9) {
+      const valid = pairs.filter(([inner, outer]) => inner && outer);
+      if (valid.length < 2) return null;
+      let sumX = 0;
+      let sumY = 0;
+      let totalSpanPx = 0;
+      const strokes = [];
+      const outerRatio = Math.min(0.95, _WhiskerGeometry.INNER_OFFSET_RATIO + _WhiskerGeometry.OUTER_REACH_BASE * whiskerScale);
+      for (const [inner, outer, archFactor] of valid) {
+        const dx = outer[0] - inner[0];
+        const dy = outer[1] - inner[1];
+        const spanPx = Math.hypot(dx, dy);
+        if (spanPx < _WhiskerGeometry.MIN_CHEEK_SPAN_PX) continue;
+        if (nose) {
+          const innerDist = Math.hypot(inner[0] - nose[0], inner[1] - nose[1]);
+          const outerDist = Math.hypot(outer[0] - nose[0], outer[1] - nose[1]);
+          if (outerDist <= innerDist * 0.92) continue;
+        }
+        const sx = inner[0] + dx * _WhiskerGeometry.INNER_OFFSET_RATIO;
+        const sy = inner[1] + dy * _WhiskerGeometry.INNER_OFFSET_RATIO;
+        const ex = inner[0] + dx * outerRatio;
+        const ey = inner[1] + dy * outerRatio;
+        const strokeSpanPx = Math.hypot(ex - sx, ey - sy);
+        const midX = (sx + ex) * 0.5;
+        const midY = (sy + ey) * 0.5;
+        const archPx = strokeSpanPx * archFactor;
+        const cx = midX + upDir[0] * archPx;
+        const cy = midY + upDir[1] * archPx;
+        sumX += midX / frameWidth;
+        sumY += midY / frameHeight;
+        totalSpanPx += spanPx;
+        strokes.push({
+          start: [sx / frameWidth, sy / frameHeight],
+          control: [cx / frameWidth, cy / frameHeight],
+          end: [ex / frameWidth, ey / frameHeight],
+          visibleReach: 1,
+          widthNorm: Math.min(55e-4, Math.max(9e-4, spanPx * _WhiskerGeometry.DEFAULT_THICKNESS_RATIO / Math.max(frameWidth, frameHeight)))
+        });
+      }
+      if (!strokes.length) return null;
+      const count = strokes.length;
+      const avgSpanPx = totalSpanPx / count;
+      return {
+        side,
+        centerX: sumX / count,
+        centerY: sumY / count,
+        spanNorm: avgSpanPx / frameWidth,
+        strokes
+      };
+    }
+    /**
+     * Builds fallback cheek whisker positions from face.box when a full 468-point mesh is unavailable.
+     * Mirrors left and right whisker fans cleanly inside the lower half of the detected face box.
+     */
+    static buildFallbackCheeksFromBox(face, frameWidth, frameHeight, whiskerScale = 0.9) {
+      const box = face?.box;
+      if (!Array.isArray(box) || box.length < 4) return [];
+      const [bx, by, bw, bh] = box;
+      if (bw < 12 || bh < 12) return [];
+      const upDir = [0, -1];
+      const buildSide = (side, isLeftCheek) => {
+        const sign = isLeftCheek ? 1 : -1;
+        const noseX = bx + bw * 0.5;
+        const origin = [noseX + sign * bw * 0.13, by + bh * 0.62];
+        const outer = [noseX + sign * bw * 0.43, by + bh * 0.63];
+        const pairs = _WhiskerGeometry.buildSymmetricFanPairs(origin, outer, upDir, sign);
+        return _WhiskerGeometry.buildCheekFromPairs(side, pairs, upDir, [noseX, by + bh * 0.55], frameWidth, frameHeight, whiskerScale);
+      };
+      return [buildSide("right", false), buildSide("left", true)].filter(Boolean);
+    }
+    /**
+     * Computes a normalized head-up direction vector from chin toward forehead for natural whisker arching.
+     * Defaults to straight screen-up [0, -1] when landmarks are missing or degenerate.
+     */
+    static normalizeUpVector(forehead, chin) {
+      if (!forehead || !chin) return [0, -1];
+      const ux = forehead[0] - chin[0];
+      const uy = forehead[1] - chin[1];
+      const len = Math.hypot(ux, uy);
+      return len > 1 ? [ux / len, uy / len] : [0, -1];
+    }
+    /**
+     * Linearly interpolates between two [x, y] landmark points with ratio t in [0, 1].
+     * Returns null cleanly if either landmark is missing.
+     */
+    static lerpPoint(a, b, t) {
+      if (!a || !b) return a ?? b ?? null;
+      return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    }
+    /**
+     * Computes a face centroid in normalized 0..1 coordinates across active cheeks for temporal frame matching.
+     * Returns [0.5, 0.5] when no cheeks are stored.
+     */
+    getCentroid() {
+      if (!this.cheeks.length) return [0.5, 0.5];
+      let sx = 0;
+      let sy = 0;
+      for (const cheek of this.cheeks) {
+        sx += cheek.centerX;
+        sy += cheek.centerY;
+      }
+      return [sx / this.cheeks.length, sy / this.cheeks.length];
+    }
+    /**
+     * Returns a copy of this WhiskerGeometry shifted by normalized (dx, dy) motion prediction offsets.
+     * Leaves internal coordinates untouched.
+     */
+    shiftBy(dx, dy) {
+      if (!dx && !dy) return this;
+      return new _WhiskerGeometry({
+        ambientLight: this.ambientLight,
+        cheeks: this.cheeks.map((cheek) => ({
+          ...cheek,
+          centerX: cheek.centerX + dx,
+          centerY: cheek.centerY + dy,
+          strokes: cheek.strokes.map((stroke) => ({
+            ...stroke,
+            start: [stroke.start[0] + dx, stroke.start[1] + dy],
+            control: [stroke.control[0] + dx, stroke.control[1] + dy],
+            end: [stroke.end[0] + dx, stroke.end[1] + dy]
+          }))
+        }))
+      });
+    }
+    /**
+     * Converts normalized cheek strokes into pixel coordinates inside contentRect for 2D canvas drawing.
+     * Scales stroke base thickness from the larger of contentRect width/height.
+     */
+    toRenderStrokesPixels(contentRect) {
+      const scaleBase = Math.max(contentRect.width, contentRect.height);
+      return this.cheeks.map((cheek) => ({
+        side: cheek.side,
+        strokes: cheek.strokes.map((stroke) => ({
+          start: [contentRect.x + stroke.start[0] * contentRect.width, contentRect.y + stroke.start[1] * contentRect.height],
+          control: [contentRect.x + stroke.control[0] * contentRect.width, contentRect.y + stroke.control[1] * contentRect.height],
+          end: [contentRect.x + stroke.end[0] * contentRect.width, contentRect.y + stroke.end[1] * contentRect.height],
+          visibleReach: Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1,
+          widthPx: Math.max(0.85, stroke.widthNorm * scaleBase)
+        }))
+      }));
+    }
+    /**
+     * Linearly interpolates lists of WhiskerGeometry objects between prevList and nextList at factor alpha.
+     * Matches corresponding faces by centroid proximity and matching cheek side names.
+     */
+    static interpolateList(prevList, nextList, alpha) {
+      const prev = Array.isArray(prevList) ? prevList : [];
+      const next = Array.isArray(nextList) ? nextList : [];
+      const t = Math.min(1, Math.max(0, Number(alpha) || 0));
+      if (!prev.length) return t > 0.5 ? next : [];
+      if (!next.length) return t < 0.5 ? prev : [];
+      const usedNext = /* @__PURE__ */ new Set();
+      const result = [];
+      for (const item of prev) {
+        const [px, py] = item.getCentroid();
+        let bestMatch = null;
+        let bestDist = 0.22;
+        for (const candidate of next) {
+          if (usedNext.has(candidate)) continue;
+          const [nx, ny] = candidate.getCentroid();
+          const dist = Math.hypot(nx - px, ny - py);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            bestMatch = candidate;
+          }
+        }
+        if (!bestMatch) {
+          if (t < 0.5) result.push(item);
+          continue;
+        }
+        usedNext.add(bestMatch);
+        result.push(_WhiskerGeometry.interpolatePair(item, bestMatch, t));
+      }
+      for (const candidate of next) {
+        if (!usedNext.has(candidate) && t >= 0.5) {
+          result.push(candidate);
+        }
+      }
+      return result;
+    }
+    /**
+     * Blends every matching cheek stroke between two WhiskerGeometry instances at ratio t.
+     * Falls back cleanly to discrete selection when cheek sides or stroke counts differ.
+     */
+    static interpolatePair(prev, next, t) {
+      const mergedCheeks = [];
+      for (const pCheek of prev.cheeks) {
+        const nCheek = next.cheeks.find((candidate) => candidate.side === pCheek.side);
+        if (!nCheek || pCheek.strokes.length !== nCheek.strokes.length) {
+          if (t < 0.5) mergedCheeks.push(pCheek);
+          continue;
+        }
+        mergedCheeks.push({
+          side: pCheek.side,
+          centerX: pCheek.centerX + (nCheek.centerX - pCheek.centerX) * t,
+          centerY: pCheek.centerY + (nCheek.centerY - pCheek.centerY) * t,
+          spanNorm: pCheek.spanNorm + (nCheek.spanNorm - pCheek.spanNorm) * t,
+          strokes: pCheek.strokes.map((ps, idx) => {
+            const ns = nCheek.strokes[idx];
+            const psReach = ps.visibleReach ?? 1;
+            const nsReach = ns.visibleReach ?? 1;
+            return {
+              start: [ps.start[0] + (ns.start[0] - ps.start[0]) * t, ps.start[1] + (ns.start[1] - ps.start[1]) * t],
+              control: [ps.control[0] + (ns.control[0] - ps.control[0]) * t, ps.control[1] + (ns.control[1] - ps.control[1]) * t],
+              end: [ps.end[0] + (ns.end[0] - ps.end[0]) * t, ps.end[1] + (ns.end[1] - ps.end[1]) * t],
+              visibleReach: psReach + (nsReach - psReach) * t,
+              widthNorm: ps.widthNorm + (ns.widthNorm - ps.widthNorm) * t
+            };
+          })
+        });
+      }
+      for (const nCheek of next.cheeks) {
+        if (!mergedCheeks.some((c) => c.side === nCheek.side) && t >= 0.5) {
+          mergedCheeks.push(nCheek);
+        }
+      }
+      return new _WhiskerGeometry({
+        cheeks: mergedCheeks,
+        ambientLight: prev.ambientLight + (next.ambientLight - prev.ambientLight) * t
+      });
+    }
+    /**
+     * Serializes this WhiskerGeometry into a plain JSON object for Chrome runtime messaging.
+     * Preserves cheek groups, normalized stroke curves, and ambientLight.
+     */
+    toPlainObject() {
+      return {
+        cheeks: this.cheeks,
+        ambientLight: this.ambientLight
+      };
+    }
+    /**
+     * Hydrates a WhiskerGeometry instance from a plain IPC payload, or returns null when invalid.
+     * Validates cheek stroke arrays before constructing geometry.
+     */
+    static fromPlainObject(raw) {
+      if (!raw || !Array.isArray(raw.cheeks) || raw.cheeks.length === 0) return null;
+      return new _WhiskerGeometry({
+        cheeks: raw.cheeks,
+        ambientLight: Number(raw.ambientLight ?? 0.65)
+      });
+    }
+  };
+
   // src/shared/MessageProtocol.js
   var MessageProtocol = class {
     static TARGETS = Object.freeze({
@@ -516,6 +874,7 @@
       this.element = element;
       this.callbacks = callbacks;
       this.masks = [];
+      this.whiskers = [];
       this.debugFaces = [];
       this.femaleFaceCount = 0;
       this.isVisible = false;
@@ -544,6 +903,7 @@
     dispose() {
       this.isDisposed = true;
       this.masks = [];
+      this.whiskers = [];
       this.debugFaces = [];
       this.femaleFaceCount = 0;
     }
@@ -619,6 +979,13 @@
       return this.masks;
     }
     /**
+     * Returns cheek whisker geometries to draw for the current render timestamp.
+     * Subclasses such as VideoMediaTarget can override this for motion prediction or buffer sync.
+     */
+    getRenderableWhiskers(_now = 0) {
+      return this.whiskers;
+    }
+    /**
      * Returns debug face annotations aligned to the current render timestamp.
      * Subclasses such as VideoMediaTarget can offset lookup to match external frame buffers.
      */
@@ -626,12 +993,13 @@
       return this.debugFaces;
     }
     /**
-     * Stores newly computed IrisMaskGeometry instances and debug boxes, then schedules a repaint.
-     * Clears existing masks when no qualifying faces are present.
+     * Stores newly computed IrisMaskGeometry, WhiskerGeometry, and debug boxes, then schedules a repaint.
+     * Clears existing overlays when no qualifying faces are present.
      */
-    applyAnalysisResult(masks, femaleFaceCount, debugFaces = []) {
+    applyAnalysisResult(masks, femaleFaceCount, debugFaces = [], whiskers = []) {
       if (this.isDisposed) return;
       this.masks = masks;
+      this.whiskers = whiskers;
       this.femaleFaceCount = femaleFaceCount;
       this.debugFaces = debugFaces;
       this.callbacks.onMasksUpdated();
@@ -712,16 +1080,16 @@
       try {
         const dataUrl = await this.obtainDataUrl(currentSrc);
         if (!dataUrl || this.isDisposed) return;
-        const { masks, femaleFaceCount, debugFaces } = await this.callbacks.analyzeFrame(dataUrl);
+        const { masks, whiskers = [], femaleFaceCount, debugFaces } = await this.callbacks.analyzeFrame(dataUrl);
         if (this.isDisposed) return;
         this.analyzedSignature = signature;
         this.isProtected = false;
-        this.applyAnalysisResult(masks, femaleFaceCount, debugFaces);
+        this.applyAnalysisResult(masks, femaleFaceCount, debugFaces, whiskers);
       } catch (error) {
         if (error?.name === "SecurityError" || error?.isFetchError) {
           this.isProtected = true;
         }
-        this.applyAnalysisResult([], 0, []);
+        this.applyAnalysisResult([], 0, [], []);
       } finally {
         this.isAnalyzing = false;
       }
@@ -889,6 +1257,9 @@
       this.currentMasks = [];
       this.velocities = [];
       this.capturedAt = 0;
+      this.currentWhiskers = [];
+      this.whiskerVelocities = [];
+      this.whiskerCapturedAt = 0;
     }
     /**
      * Clears stored velocity state so paused or seeked frames render exact detected coordinates.
@@ -896,6 +1267,7 @@
      */
     resetMotion() {
       this.velocities = this.currentMasks.map(() => ({ vx: 0, vy: 0 }));
+      this.whiskerVelocities = this.currentWhiskers.map(() => ({ vx: 0, vy: 0 }));
     }
     /**
      * Updates the predictor with a fresh frame's masks and the exact timestamp when the frame was captured.
@@ -954,6 +1326,66 @@
       });
     }
     /**
+     * Updates damped face velocities for whisker geometry interpolation between video inferences.
+     * Matches each face's cheek centroid against the prior frame within MAX_LINK_DISTANCE.
+     */
+    updateWhiskerSample(whiskers, capturedAt) {
+      const dt = capturedAt - this.whiskerCapturedAt;
+      const prevList = this.currentWhiskers;
+      if (!prevList.length || dt <= 8 || dt > _IrisMotionPredictor.MAX_STALE_MS) {
+        this.currentWhiskers = whiskers;
+        this.whiskerCapturedAt = capturedAt;
+        this.whiskerVelocities = whiskers.map(() => ({ vx: 0, vy: 0 }));
+        return;
+      }
+      const usedPrev = /* @__PURE__ */ new Set();
+      const nextVelocities = whiskers.map((item) => {
+        const [cx, cy] = item.getCentroid();
+        let best = null;
+        let bestDist = _IrisMotionPredictor.MAX_LINK_DISTANCE * 1.5;
+        for (const prev of prevList) {
+          if (usedPrev.has(prev)) continue;
+          const [px2, py2] = prev.getCentroid();
+          const d = Math.hypot(cx - px2, cy - py2);
+          if (d <= bestDist) {
+            bestDist = d;
+            best = prev;
+          }
+        }
+        if (!best) return { vx: 0, vy: 0 };
+        usedPrev.add(best);
+        const [px, py] = best.getCentroid();
+        return {
+          vx: (cx - px) / dt * _IrisMotionPredictor.VELOCITY_DAMPING,
+          vy: (cy - py) / dt * _IrisMotionPredictor.VELOCITY_DAMPING
+        };
+      });
+      this.currentWhiskers = whiskers;
+      this.whiskerVelocities = nextVelocities;
+      this.whiskerCapturedAt = capturedAt;
+    }
+    /**
+     * Returns WhiskerGeometry instances shifted forward by elapsed frame latency during active motion prediction.
+     * Clamps displacement inside [-MAX_SHIFT_RATIO, MAX_SHIFT_RATIO] to avoid overshoot on scene cuts.
+     */
+    getPredictedWhiskers(now = performance.now(), enabled = true) {
+      if (!enabled || !this.currentWhiskers.length || !this.whiskerCapturedAt) {
+        return this.currentWhiskers;
+      }
+      const elapsed = now - this.whiskerCapturedAt;
+      if (elapsed <= 0 || elapsed > _IrisMotionPredictor.MAX_STALE_MS) {
+        return this.currentWhiskers;
+      }
+      const leadMs = Math.min(elapsed, _IrisMotionPredictor.MAX_LEAD_MS);
+      return this.currentWhiskers.map((item, idx) => {
+        const vel = this.whiskerVelocities[idx];
+        if (!vel || vel.vx === 0 && vel.vy === 0) return item;
+        const dx = _IrisMotionPredictor.clampShift(vel.vx * leadMs);
+        const dy = _IrisMotionPredictor.clampShift(vel.vy * leadMs);
+        return item.shiftBy(dx, dy);
+      });
+    }
+    /**
      * Clamps a single-axis extrapolated displacement inside [-MAX_SHIFT_RATIO, MAX_SHIFT_RATIO].
      * Pure bounds helper preventing visual artifacts during sudden scene cuts.
      */
@@ -976,14 +1408,18 @@
     constructor() {
       this.smoothedMasks = [];
       this.lastUpdatedAt = 0;
+      this.smoothedWhiskers = [];
+      this.lastWhiskerUpdatedAt = 0;
     }
     /**
-     * Clears smoothed state so seeks or source changes do not drag masks from prior scenes.
+     * Clears smoothed mask and whisker state so seeks or source changes do not drag artifacts across scenes.
      * Called on pause, seeked, ended, or dispose.
      */
     reset() {
       this.smoothedMasks = [];
       this.lastUpdatedAt = 0;
+      this.smoothedWhiskers = [];
+      this.lastWhiskerUpdatedAt = 0;
     }
     /**
      * Blends fresh AI-detected masks into the smoothed mask state and applies hold-over hysteresis.
@@ -1029,6 +1465,32 @@
       this.smoothedMasks = nextSmoothed;
       this.lastUpdatedAt = now;
       return this.smoothedMasks;
+    }
+    /**
+     * Blends fresh cheek whisker geometries into smoothed state with brief hold-over hysteresis.
+     * Prevents painted whiskers from jittering or blinking out across isolated frame misses.
+     */
+    updateWhiskers(freshWhiskers, now = performance.now()) {
+      const incoming = Array.isArray(freshWhiskers) ? freshWhiskers : [];
+      if (!incoming.length) {
+        if (this.smoothedWhiskers.length && now - this.lastWhiskerUpdatedAt <= _TemporalIrisSmoother.HOLD_OVER_MS) {
+          return this.smoothedWhiskers;
+        }
+        this.smoothedWhiskers = [];
+        return this.smoothedWhiskers;
+      }
+      if (!this.smoothedWhiskers.length || now - this.lastWhiskerUpdatedAt > _TemporalIrisSmoother.HOLD_OVER_MS * 2) {
+        this.smoothedWhiskers = incoming;
+        this.lastWhiskerUpdatedAt = now;
+        return this.smoothedWhiskers;
+      }
+      this.smoothedWhiskers = WhiskerGeometry.interpolateList(
+        this.smoothedWhiskers,
+        incoming,
+        _TemporalIrisSmoother.SMOOTH_ALPHA
+      );
+      this.lastWhiskerUpdatedAt = now;
+      return this.smoothedWhiskers;
     }
   };
 
@@ -1610,6 +2072,167 @@
     }
   };
 
+  // src/shared/WhiskerRenderer.js
+  var WhiskerRenderer = class _WhiskerRenderer {
+    /**
+     * Draws all WhiskerGeometry objects mapped inside contentRect using configured hex color and opacity.
+     * Skips rendering cleanly when ctx, geometries, or opacity are empty.
+     */
+    static drawWhiskers(ctx, whiskerGeometries, contentRect, { whiskerColor = "#1c1917", whiskerOpacity = 0.85 } = {}) {
+      if (!ctx || !Array.isArray(whiskerGeometries) || !whiskerGeometries.length) return;
+      const opacity = Math.min(1, Math.max(0, Number(whiskerOpacity) || 0));
+      if (opacity <= 0.01) return;
+      const rgb = _WhiskerRenderer.parseHexRgb(whiskerColor);
+      ctx.save();
+      ctx.globalAlpha *= opacity;
+      for (const geometry of whiskerGeometries) {
+        const cheeks = geometry.toRenderStrokesPixels(contentRect);
+        const litRgb = _WhiskerRenderer.computeLitRgb(rgb, geometry.ambientLight);
+        for (const cheek of cheeks) {
+          for (const stroke of cheek.strokes) {
+            _WhiskerRenderer.drawTaperedWhiskerStroke(ctx, stroke, litRgb);
+          }
+        }
+      }
+      ctx.restore();
+    }
+    /**
+     * Draws one sleek dual-pass eyeliner brushstroke clipped smoothly at hair boundaries via De Casteljau split.
+     * Pairs a soft skin-blended halo with a fine tapered pigment core so lines sit naturally in the skin.
+     */
+    static drawTaperedWhiskerStroke(ctx, stroke, litRgb) {
+      const reach = Number.isFinite(stroke.visibleReach) ? Math.min(1, Math.max(0, stroke.visibleReach)) : 1;
+      if (reach < 0.12) return;
+      const [sx, sy] = stroke.start;
+      const [cx, cy, ex, ey] = _WhiskerRenderer.trimQuadraticCurve(stroke.start, stroke.control, stroke.end, reach);
+      const dx = ex - sx;
+      const dy = ey - sy;
+      const len = Math.hypot(dx, dy);
+      if (len < 2) return;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const [r, g, b] = litRgb;
+      _WhiskerRenderer.fillTaperedRibbon(ctx, {
+        sx,
+        sy,
+        cx,
+        cy,
+        ex,
+        ey,
+        nx,
+        ny,
+        halfRoot: stroke.widthPx * 0.3,
+        halfBody: stroke.widthPx * 0.85,
+        halfTip: Math.max(0.18, stroke.widthPx * 0.1),
+        stops: [
+          [0, `rgba(${r}, ${g}, ${b}, 0.06)`],
+          [0.18, `rgba(${r}, ${g}, ${b}, 0.24)`],
+          [0.65, `rgba(${r}, ${g}, ${b}, 0.18)`],
+          [1, `rgba(${r}, ${g}, ${b}, 0)`]
+        ],
+        blurPx: stroke.widthPx * 0.9,
+        r,
+        g,
+        b
+      });
+      _WhiskerRenderer.fillTaperedRibbon(ctx, {
+        sx,
+        sy,
+        cx,
+        cy,
+        ex,
+        ey,
+        nx,
+        ny,
+        halfRoot: stroke.widthPx * 0.14,
+        halfBody: stroke.widthPx * 0.44,
+        halfTip: Math.max(0.1, stroke.widthPx * 0.05),
+        stops: [
+          [0, `rgba(${r}, ${g}, ${b}, 0.18)`],
+          [0.14, `rgba(${r}, ${g}, ${b}, 0.90)`],
+          [0.62, `rgba(${r}, ${g}, ${b}, 0.78)`],
+          [1, `rgba(${r}, ${g}, ${b}, 0)`]
+        ],
+        blurPx: 0,
+        r,
+        g,
+        b
+      });
+    }
+    /**
+     * Fills a single tapered Bezier ribbon along (sx, sy)->(cx, cy)->(ex, ey) with linear gradient transparency.
+     * Shared helper avoiding duplicated path and gradient setup between skin halo and core pigment passes.
+     */
+    static fillTaperedRibbon(ctx, { sx, sy, cx, cy, ex, ey, nx, ny, halfRoot, halfBody, halfTip, stops, blurPx, r, g, b }) {
+      const grad = ctx.createLinearGradient(sx, sy, ex, ey);
+      for (const [offset, color] of stops) {
+        grad.addColorStop(offset, color);
+      }
+      ctx.save();
+      if (blurPx > 0 && "shadowBlur" in ctx) {
+        ctx.shadowColor = `rgba(${r}, ${g}, ${b}, 0.22)`;
+        ctx.shadowBlur = Math.max(0.8, blurPx);
+      }
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(sx + nx * halfRoot, sy + ny * halfRoot);
+      ctx.quadraticCurveTo(
+        cx + nx * halfBody,
+        cy + ny * halfBody,
+        ex + nx * halfTip,
+        ey + ny * halfTip
+      );
+      ctx.lineTo(ex - nx * halfTip, ey - ny * halfTip);
+      ctx.quadraticCurveTo(
+        cx - nx * halfBody,
+        cy - ny * halfBody,
+        sx - nx * halfRoot,
+        sy - ny * halfRoot
+      );
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    /**
+     * Splits a quadratic Bezier [start, control, end] at parameter t in (0, 1] using De Casteljau's algorithm.
+     * Returns trimmed [newControlX, newControlY, newEndX, newEndY] while preserving original curvature.
+     */
+    static trimQuadraticCurve(start, control, end, reach) {
+      if (reach >= 0.999) {
+        return [control[0], control[1], end[0], end[1]];
+      }
+      const q0x = start[0] + (control[0] - start[0]) * reach;
+      const q0y = start[1] + (control[1] - start[1]) * reach;
+      const q1x = control[0] + (end[0] - control[0]) * reach;
+      const q1y = control[1] + (end[1] - control[1]) * reach;
+      const ex = q0x + (q1x - q0x) * reach;
+      const ey = q0y + (q1y - q0y) * reach;
+      return [q0x, q0y, ex, ey];
+    }
+    /**
+     * Adapts whisker RGB intensity gently to ambient scene illumination.
+     * Keeps painted tones balanced between bright studio scenes and dimly lit rooms.
+     */
+    static computeLitRgb([r, g, b], ambientLight = 0.65) {
+      const scale = 0.82 + Math.min(1, Math.max(0.15, Number(ambientLight) || 0.65)) * 0.22;
+      const clampByte = (val) => Math.min(255, Math.max(0, Math.round(val)));
+      return [clampByte(r * scale), clampByte(g * scale), clampByte(b * scale)];
+    }
+    /**
+     * Parses a 6-digit hex color string into an [r, g, b] integer tuple with charcoal fallback.
+     * Ignores invalid color strings safely.
+     */
+    static parseHexRgb(hexColor) {
+      const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hexColor ?? ""));
+      if (!match) return [28, 25, 23];
+      return [
+        Number.parseInt(match[1], 16),
+        Number.parseInt(match[2], 16),
+        Number.parseInt(match[3], 16)
+      ];
+    }
+  };
+
   // src/content/SyncedVideoBuffer.js
   var SyncedVideoBuffer = class _SyncedVideoBuffer {
     static MAX_BUFFER_FRAMES = 44;
@@ -1687,8 +2310,13 @@
      * Records a completed AI inference sample in chronological history for per-frame interpolation.
      * Trims old history entries beyond MAX_HISTORY_SAMPLES to keep memory constant.
      */
-    attachAnalysisResult(capturedAt, masks, debugFaces = []) {
-      this.analyzedHistory.push({ capturedAt, masks: masks ?? [], debugFaces: debugFaces ?? [] });
+    attachAnalysisResult(capturedAt, masks, debugFaces = [], whiskers = []) {
+      this.analyzedHistory.push({
+        capturedAt,
+        masks: masks ?? [],
+        debugFaces: debugFaces ?? [],
+        whiskers: whiskers ?? []
+      });
       this.analyzedHistory.sort((a, b) => a.capturedAt - b.capturedAt);
       while (this.analyzedHistory.length > _SyncedVideoBuffer.MAX_HISTORY_SAMPLES) {
         this.analyzedHistory.shift();
@@ -1696,13 +2324,16 @@
     }
     /**
      * Renders the delayed frame matching (now - delayMs) and its interpolated iris masks onto the sibling canvas.
-     * Respects border fade transparency, selective debug layers, and optional mask hiding.
+     * Respects border fade transparency, whisker paint styling, selective debug layers, and optional mask hiding.
      */
     renderDelayedFrame(now, delayMs, {
       maskOpacity = 1,
       borderFade = 0.35,
       irisStyle = "black",
       irisHeartColor = "#ff4d8d",
+      whiskerEnabled = false,
+      whiskerColor = "#1c1917",
+      whiskerOpacity = 0.85,
       debugOverlay = false,
       debugShowBoxes = true,
       debugShowFaceMesh = true,
@@ -1730,7 +2361,7 @@
         this.canvas.height = targetH;
       }
       this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
-      const { masks, debugFaces } = this.getMasksForTimestamp(entry.capturedAt);
+      const { masks, debugFaces, whiskers } = this.getMasksForTimestamp(entry.capturedAt);
       if (!(debugOverlay && debugHideMasks)) {
         const latest = this.analyzedHistory.at(-1);
         if (entry.analysis !== latest || !entry.visibleMasks) {
@@ -1739,6 +2370,14 @@
         }
         const visible = entry.visibleMasks;
         this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade, irisStyle, irisHeartColor });
+        if (whiskerEnabled && whiskers.length > 0) {
+          WhiskerRenderer.drawWhiskers(
+            this.context,
+            whiskers,
+            { x: 0, y: 0, width: targetW, height: targetH },
+            { whiskerColor, whiskerOpacity }
+          );
+        }
       }
       if (debugOverlay && debugFaces.length > 0) {
         DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
@@ -1756,12 +2395,12 @@
       return true;
     }
     /**
-     * Computes smoothly interpolated iris masks and debug faces for any buffered frame timestamp.
+     * Computes smoothly interpolated iris masks, cheek whiskers, and debug faces for any buffered frame timestamp.
      * Bridges brief single-frame misses across adjacent non-empty samples to prevent flicker.
      */
     getMasksForTimestamp(timestamp) {
       const history = this.analyzedHistory;
-      if (!history.length) return { masks: [], debugFaces: [] };
+      if (!history.length) return { masks: [], debugFaces: [], whiskers: [] };
       let beforeIdx = -1;
       let afterIdx = -1;
       for (let i = 0; i < history.length; i++) {
@@ -1773,17 +2412,18 @@
       }
       let before = beforeIdx >= 0 ? history[beforeIdx] : null;
       let after = afterIdx >= 0 ? history[afterIdx] : null;
-      if (before && before.masks.length === 0 && after && after.masks.length === 0) {
+      const isEmpty = (sample) => !sample.masks.length && !sample.whiskers?.length;
+      if (before && isEmpty(before) && after && isEmpty(after)) {
         const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
         const nextValid = this.findValidNeighbor(afterIdx + 1, 1, timestamp, 200);
         if (prevValid && nextValid && nextValid.capturedAt - prevValid.capturedAt <= 260) {
           before = prevValid;
           after = nextValid;
         }
-      } else if (before && after && before.masks.length === 0 && after.masks.length > 0) {
+      } else if (before && after && isEmpty(before) && !isEmpty(after)) {
         const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
         if (prevValid && after.capturedAt - prevValid.capturedAt <= 260) before = prevValid;
-      } else if (before && after && after.masks.length === 0 && before.masks.length > 0) {
+      } else if (before && after && isEmpty(after) && !isEmpty(before)) {
         const nextValid = this.findValidNeighbor(afterIdx + 1, 1, timestamp, 200);
         if (nextValid && nextValid.capturedAt - before.capturedAt <= 260) after = nextValid;
       }
@@ -1793,16 +2433,21 @@
       }
       if (before && after) {
         if (before === after || after.capturedAt === before.capturedAt) {
-          return { masks: before.masks, debugFaces: before.debugFaces };
+          return { masks: before.masks, debugFaces: before.debugFaces, whiskers: before.whiskers ?? [] };
         }
         const alpha = (timestamp - before.capturedAt) / (after.capturedAt - before.capturedAt);
         return {
           masks: this.interpolateMasks(before.masks, after.masks, alpha),
+          whiskers: WhiskerGeometry.interpolateList(before.whiskers, after.whiskers, alpha),
           debugFaces: alpha < 0.5 ? before.debugFaces : after.debugFaces
         };
       }
       const nearest = before ?? after;
-      return { masks: nearest?.masks ?? [], debugFaces: nearest?.debugFaces ?? [] };
+      return {
+        masks: nearest?.masks ?? [],
+        whiskers: nearest?.whiskers ?? [],
+        debugFaces: nearest?.debugFaces ?? []
+      };
     }
     /**
      * Walks backward or forward in analyzedHistory to bridge a single-frame AI miss within maxDeltaMs.
@@ -1812,7 +2457,7 @@
       for (let i = startIdx; i >= 0 && i < this.analyzedHistory.length; i += step) {
         const candidate = this.analyzedHistory[i];
         if (Math.abs(timestamp - candidate.capturedAt) > maxDeltaMs) break;
-        if (candidate.masks.length > 0) return candidate;
+        if (candidate.masks.length > 0 || (candidate.whiskers?.length ?? 0) > 0) return candidate;
       }
       return null;
     }
@@ -2106,9 +2751,10 @@
         this.lastPresentedFrames = 0;
         this.smoother.reset();
         this.motionPredictor.updateSample([], 0);
+        this.motionPredictor.updateWhiskerSample([], 0);
         this.videoBuffer.flush();
         this.useLiveVideo();
-        this.applyAnalysisResult([], 0, []);
+        this.applyAnalysisResult([], 0, [], []);
       };
       this.boundTriggerSingle = () => {
         this.boundReset();
@@ -2262,6 +2908,28 @@
       return this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
     }
     /**
+     * Returns motion-compensated smoothed whiskers, or timeline-synced whiskers when SmoothFrames is active.
+     * Returns exact smoothed whiskers when video playback is paused.
+     */
+    getRenderableWhiskers(now = performance.now()) {
+      if (this.activeExternalOverlay) {
+        const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
+          this.activeExternalOverlay,
+          this.sourceFrameDurationMs
+        );
+        if (delayMs > 0) {
+          const synced = this.videoBuffer.getMasksForTimestamp(now - delayMs);
+          if (synced.whiskers.length > 0 || this.videoBuffer.analyzedHistory.length > 0) {
+            return synced.whiskers;
+          }
+        }
+        return this.whiskers;
+      }
+      const enabled = !this.isBufferRenderingActive && !this.element.paused && !this.element.ended && Boolean(this.callbacks.getSettings().motionCompensation);
+      if (!this.element.paused && now - this.motionPredictor.whiskerCapturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
+      return this.motionPredictor.getPredictedWhiskers(now, enabled);
+    }
+    /**
      * Returns debug face snapshots matching the active external overlay delay or latest frame.
      * Keeps debug overlays visually aligned when SmoothFrames introduces lookahead buffering lag.
      */
@@ -2404,6 +3072,9 @@
               borderFade: settings.irisEdgeFade,
               irisStyle: settings.irisStyle,
               irisHeartColor: settings.irisHeartColor,
+              whiskerEnabled: settings.whiskerEnabled,
+              whiskerColor: settings.whiskerColor,
+              whiskerOpacity: settings.whiskerOpacity,
               debugOverlay: settings.debugOverlay,
               debugShowBoxes: settings.debugShowBoxes,
               debugShowFaceMesh: settings.debugShowFaceMesh,
@@ -2434,7 +3105,7 @@
           } else {
             this.useLiveVideo();
           }
-          if (this.masks?.length || this.debugFaces?.length || this.activeExternalOverlay) {
+          if (this.masks?.length || this.whiskers?.length || this.debugFaces?.length || this.activeExternalOverlay) {
             this.callbacks.onMasksUpdated(false);
           }
         }
@@ -2467,16 +3138,19 @@
       try {
         const dataUrl = this.captureElementAsDataUrl();
         if (!dataUrl || this.isDisposed) return;
-        const { masks, femaleFaceCount, debugFaces, superseded } = await this.callbacks.analyzeFrame(dataUrl, {
+        const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await this.callbacks.analyzeFrame(dataUrl, {
           mediaId: this.mediaId,
           maxInferenceDimension: this.getMaxInferenceDimension()
         });
         if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
           if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
-          const smoothed = this.smoother.update(masks, performance.now());
-          this.videoBuffer.attachAnalysisResult(capturedAt, smoothed, debugFaces);
+          const nowDone = performance.now();
+          const smoothed = this.smoother.update(masks, nowDone);
+          const smoothedWhiskers = this.smoother.updateWhiskers(whiskers, nowDone);
+          this.videoBuffer.attachAnalysisResult(capturedAt, smoothed, debugFaces, smoothedWhiskers);
           this.motionPredictor.updateSample(smoothed, capturedAt);
-          this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces);
+          this.motionPredictor.updateWhiskerSample(smoothedWhiskers, capturedAt);
+          this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces, smoothedWhiskers);
         }
       } catch (error) {
         if (error?.name === "SecurityError") {
@@ -2499,7 +3173,7 @@
       this.videoBuffer.dispose();
       this.audioDelay.bypass();
       this.setBufferRenderingActive(false);
-      this.applyAnalysisResult([], 0, []);
+      this.applyAnalysisResult([], 0, [], []);
     }
   };
 
@@ -2899,6 +3573,9 @@
         irisEdgeFade = 0.35,
         irisStyle = "black",
         irisHeartColor = "#ff4d8d",
+        whiskerEnabled = false,
+        whiskerColor = "#1c1917",
+        whiskerOpacity = 0.85,
         debugOverlay = false,
         debugShowBoxes = true,
         debugShowFaceMesh = true,
@@ -2912,8 +3589,9 @@
       for (const target of targets) {
         if (!target.isVisible || !target.shouldDrawOnOverlayHost()) continue;
         const renderMasks = hideMasksForDebug ? [] : target.getRenderableMasks(now);
+        const renderWhiskers = !hideMasksForDebug && whiskerEnabled ? target.getRenderableWhiskers(now) : [];
         const renderDebugFaces = debugOverlay ? target.getDebugFaces(now) : [];
-        const hasContent = renderMasks.length > 0 || renderDebugFaces.length > 0;
+        const hasContent = renderMasks.length > 0 || renderWhiskers.length > 0 || renderDebugFaces.length > 0;
         if (!hasContent) continue;
         const rect = target.element.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) continue;
@@ -2928,12 +3606,14 @@
           computedStyle.objectFit ?? "fill",
           computedStyle.objectPosition ?? "50% 50%"
         );
-        if (renderMasks.length > 0) {
-          this.drawTargetMasks(ctx, renderMasks, rect, contentRect, {
+        if (renderMasks.length > 0 || renderWhiskers.length > 0) {
+          this.drawTargetMasks(ctx, renderMasks, renderWhiskers, rect, contentRect, {
             maskOpacity,
             borderFade: irisEdgeFade,
             irisStyle,
-            irisHeartColor
+            irisHeartColor,
+            whiskerColor,
+            whiskerOpacity
           });
         }
         if (renderDebugFaces.length > 0) {
@@ -2947,16 +3627,21 @@
       }
     }
     /**
-     * Draws all iris masks belonging to one media element clipped to its viewport box and eyelid contours.
-     * Passes opacity and border transparency fade options cleanly to IrisEyeRenderer.
+     * Draws all iris masks and cheek whiskers for one media element clipped to its viewport box.
+     * Delegates eye painting to IrisEyeRenderer and cheek stroke painting to WhiskerRenderer.
      */
-    drawTargetMasks(ctx, masks, rect, contentRect, renderOptions) {
-      if (!masks.length) return;
+    drawTargetMasks(ctx, masks, whiskers, rect, contentRect, renderOptions) {
+      if (!masks.length && !whiskers.length) return;
       ctx.save();
       ctx.beginPath();
       ctx.rect(rect.left, rect.top, rect.width, rect.height);
       ctx.clip();
-      IrisEyeRenderer.drawIrisMasks(ctx, masks, contentRect, renderOptions);
+      if (masks.length > 0) {
+        IrisEyeRenderer.drawIrisMasks(ctx, masks, contentRect, renderOptions);
+      }
+      if (whiskers.length > 0) {
+        WhiskerRenderer.drawWhiskers(ctx, whiskers, contentRect, renderOptions);
+      }
       ctx.restore();
     }
     /**
@@ -3106,6 +3791,8 @@
           irisRoundness: this.settings.irisRoundness,
           clipToEyelids: this.settings.clipToEyelids,
           eyelidMargin: this.settings.eyelidMargin,
+          whiskerEnabled: this.settings.whiskerEnabled,
+          whiskerScale: this.settings.whiskerScale,
           maxInferenceDimension: maxInferenceDimension ?? this.settings.maxInferenceDimension,
           backend: this.settings.backend,
           debugOverlay: this.settings.debugOverlay
@@ -3133,8 +3820,10 @@
       }
       this.lastError = "";
       const masks = (response.masks ?? []).map((raw) => IrisMaskGeometry.fromPlainObject(raw)).filter(Boolean);
+      const whiskers = (response.whiskers ?? []).map((raw) => WhiskerGeometry.fromPlainObject(raw)).filter(Boolean);
       return {
         masks,
+        whiskers,
         femaleFaceCount: Number(response.femaleFaceCount ?? 0),
         debugFaces: Array.isArray(response.debugFaces) ? response.debugFaces : [],
         superseded: false

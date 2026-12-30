@@ -45,9 +45,10 @@ export class VideoMediaTarget extends MediaTarget {
       this.lastPresentedFrames = 0;
       this.smoother.reset();
       this.motionPredictor.updateSample([], 0);
+      this.motionPredictor.updateWhiskerSample([], 0);
       this.videoBuffer.flush();
       this.useLiveVideo();
-      this.applyAnalysisResult([], 0, []);
+      this.applyAnalysisResult([], 0, [], []);
     };
     this.boundTriggerSingle = () => {
       this.boundReset();
@@ -214,6 +215,33 @@ export class VideoMediaTarget extends MediaTarget {
     if (!this.element.paused && now - this.motionPredictor.capturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
     const masks = this.motionPredictor.getPredictedMasks(now, enabled);
     return this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
+  }
+
+  /**
+   * Returns motion-compensated smoothed whiskers, or timeline-synced whiskers when SmoothFrames is active.
+   * Returns exact smoothed whiskers when video playback is paused.
+   */
+  getRenderableWhiskers(now = performance.now()) {
+    if (this.activeExternalOverlay) {
+      const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
+        this.activeExternalOverlay,
+        this.sourceFrameDurationMs,
+      );
+      if (delayMs > 0) {
+        const synced = this.videoBuffer.getMasksForTimestamp(now - delayMs);
+        if (synced.whiskers.length > 0 || this.videoBuffer.analyzedHistory.length > 0) {
+          return synced.whiskers;
+        }
+      }
+      return this.whiskers;
+    }
+
+    const enabled = !this.isBufferRenderingActive
+      && !this.element.paused
+      && !this.element.ended
+      && Boolean(this.callbacks.getSettings().motionCompensation);
+    if (!this.element.paused && now - this.motionPredictor.whiskerCapturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
+    return this.motionPredictor.getPredictedWhiskers(now, enabled);
   }
 
   /**
@@ -396,6 +424,9 @@ export class VideoMediaTarget extends MediaTarget {
             borderFade: settings.irisEdgeFade,
             irisStyle: settings.irisStyle,
             irisHeartColor: settings.irisHeartColor,
+            whiskerEnabled: settings.whiskerEnabled,
+            whiskerColor: settings.whiskerColor,
+            whiskerOpacity: settings.whiskerOpacity,
             debugOverlay: settings.debugOverlay,
             debugShowBoxes: settings.debugShowBoxes,
             debugShowFaceMesh: settings.debugShowFaceMesh,
@@ -427,7 +458,7 @@ export class VideoMediaTarget extends MediaTarget {
         } else {
           this.useLiveVideo();
         }
-        if (this.masks?.length || this.debugFaces?.length || this.activeExternalOverlay) {
+        if (this.masks?.length || this.whiskers?.length || this.debugFaces?.length || this.activeExternalOverlay) {
           this.callbacks.onMasksUpdated(false);
         }
       }
@@ -464,16 +495,19 @@ export class VideoMediaTarget extends MediaTarget {
     try {
       const dataUrl = this.captureElementAsDataUrl();
       if (!dataUrl || this.isDisposed) return;
-      const { masks, femaleFaceCount, debugFaces, superseded } = await this.callbacks.analyzeFrame(dataUrl, {
+      const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await this.callbacks.analyzeFrame(dataUrl, {
         mediaId: this.mediaId,
         maxInferenceDimension: this.getMaxInferenceDimension(),
       });
       if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
         if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
-        const smoothed = this.smoother.update(masks, performance.now());
-        this.videoBuffer.attachAnalysisResult(capturedAt, smoothed, debugFaces);
+        const nowDone = performance.now();
+        const smoothed = this.smoother.update(masks, nowDone);
+        const smoothedWhiskers = this.smoother.updateWhiskers(whiskers, nowDone);
+        this.videoBuffer.attachAnalysisResult(capturedAt, smoothed, debugFaces, smoothedWhiskers);
         this.motionPredictor.updateSample(smoothed, capturedAt);
-        this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces);
+        this.motionPredictor.updateWhiskerSample(smoothedWhiskers, capturedAt);
+        this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces, smoothedWhiskers);
       }
     } catch (error) {
       if (error?.name === 'SecurityError') {
@@ -497,6 +531,6 @@ export class VideoMediaTarget extends MediaTarget {
     this.videoBuffer.dispose();
     this.audioDelay.bypass();
     this.setBufferRenderingActive(false);
-    this.applyAnalysisResult([], 0, []);
+    this.applyAnalysisResult([], 0, [], []);
   }
 }

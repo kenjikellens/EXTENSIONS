@@ -9,6 +9,8 @@ import { VideoGenderTracker } from './VideoGenderTracker.js';
 import { EyeLightingSampler } from './EyeLightingSampler.js';
 import { EyeVisibility } from '../content/EyeVisibility.js';
 import { AnalysisPriorityQueue } from './AnalysisPriorityQueue.js';
+import { WhiskerGeometry } from '../shared/WhiskerGeometry.js';
+import { WhiskerSkinVisibility } from './WhiskerSkinVisibility.js';
 
 /**
  * Handles offscreen inference requests using MediaPipe FaceLandmarker v2 with Human gender and fallback.
@@ -25,6 +27,7 @@ export class OffscreenAnalyzer {
     lightingSampler = new EyeLightingSampler(),
     landmarkerEngine = new MediaPipeLandmarkerEngine(),
     eyeVisibility = new EyeVisibility(),
+    whiskerVisibility = new WhiskerSkinVisibility(),
   ) {
     this.engine = engine;
     this.landmarkerEngine = landmarkerEngine;
@@ -32,6 +35,7 @@ export class OffscreenAnalyzer {
     this.genderTracker = genderTracker;
     this.lightingSampler = lightingSampler;
     this.eyeVisibility = eyeVisibility;
+    this.whiskerVisibility = whiskerVisibility;
     this.mediaPipeUnavailable = false;
     this.lastStatusReportAt = 0;
     this.priorityQueue = new AnalysisPriorityQueue(
@@ -85,6 +89,8 @@ export class OffscreenAnalyzer {
     irisRoundness,
     clipToEyelids,
     eyelidMargin,
+    whiskerEnabled = false,
+    whiskerScale = 0.90,
     maxInferenceDimension,
     backend,
     debugOverlay,
@@ -158,6 +164,24 @@ export class OffscreenAnalyzer {
       geometry.scleraRgb = appearance.scleraRgb;
       return geometry.toPlainObject();
     });
+    const avgLight = masks.length
+      ? masks.reduce((sum, item) => sum + (item.ambientLight ?? 0.65), 0) / masks.length
+      : 0.65;
+    let whiskers = [];
+    if (whiskerEnabled) {
+      const pairs = matchingFaces
+        .map((face) => ({
+          face,
+          geometry: WhiskerGeometry.fromFaceResult(face, width, height, {
+            ambientLight: avgLight,
+            whiskerScale,
+          }),
+        }))
+        .filter((pair) => Boolean(pair.geometry));
+      whiskers = this.whiskerVisibility
+        .filterOccluded(canvas, pairs, width, height)
+        .map((geometry) => geometry.toPlainObject());
+    }
 
     const debugFaces = debugOverlay
       ? allFaces.map((face) => this.buildDebugFaceRecord(face, width, height, filter.isTargetFace(face)))
@@ -171,6 +195,7 @@ export class OffscreenAnalyzer {
 
     return {
       masks,
+      whiskers,
       femaleFaceCount: matchingFaces.length,
       debugFaces,
       activeBackend,

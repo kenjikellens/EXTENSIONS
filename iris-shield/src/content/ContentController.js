@@ -1,5 +1,6 @@
 import { ExtensionSettings } from '../shared/ExtensionSettings.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
+import { WhiskerGeometry } from '../shared/WhiskerGeometry.js';
 import { MessageProtocol } from '../shared/MessageProtocol.js';
 import { MediaObserver } from './MediaObserver.js';
 import { OverlayCanvasHost } from './OverlayCanvasHost.js';
@@ -143,6 +144,8 @@ export class ContentController {
         irisRoundness: this.settings.irisRoundness,
         clipToEyelids: this.settings.clipToEyelids,
         eyelidMargin: this.settings.eyelidMargin,
+        whiskerEnabled: this.settings.whiskerEnabled,
+        whiskerScale: this.settings.whiskerScale,
         maxInferenceDimension: maxInferenceDimension ?? this.settings.maxInferenceDimension,
         backend: this.settings.backend,
         debugOverlay: this.settings.debugOverlay,
@@ -177,9 +180,13 @@ export class ContentController {
     const masks = (response.masks ?? [])
       .map((raw) => IrisMaskGeometry.fromPlainObject(raw))
       .filter(Boolean);
+    const whiskers = (response.whiskers ?? [])
+      .map((raw) => WhiskerGeometry.fromPlainObject(raw))
+      .filter(Boolean);
 
     return {
       masks,
+      whiskers,
       femaleFaceCount: Number(response.femaleFaceCount ?? 0),
       debugFaces: Array.isArray(response.debugFaces) ? response.debugFaces : [],
       superseded: false,

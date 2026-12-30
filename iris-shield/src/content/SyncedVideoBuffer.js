@@ -3,6 +3,8 @@ import { EyeVisibility } from './EyeVisibility.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
 import { IrisEyeRenderer } from '../shared/IrisEyeRenderer.js';
 import { DebugOverlayRenderer } from '../shared/DebugOverlayRenderer.js';
+import { WhiskerGeometry } from '../shared/WhiskerGeometry.js';
+import { WhiskerRenderer } from '../shared/WhiskerRenderer.js';
 
 /**
  * Buffers non-blocking ImageBitmap frames and renders delayed video + interpolated masks behind player controls.
@@ -88,8 +90,13 @@ export class SyncedVideoBuffer {
    * Records a completed AI inference sample in chronological history for per-frame interpolation.
    * Trims old history entries beyond MAX_HISTORY_SAMPLES to keep memory constant.
    */
-  attachAnalysisResult(capturedAt, masks, debugFaces = []) {
-    this.analyzedHistory.push({ capturedAt, masks: masks ?? [], debugFaces: debugFaces ?? [] });
+  attachAnalysisResult(capturedAt, masks, debugFaces = [], whiskers = []) {
+    this.analyzedHistory.push({
+      capturedAt,
+      masks: masks ?? [],
+      debugFaces: debugFaces ?? [],
+      whiskers: whiskers ?? [],
+    });
     this.analyzedHistory.sort((a, b) => a.capturedAt - b.capturedAt);
     while (this.analyzedHistory.length > SyncedVideoBuffer.MAX_HISTORY_SAMPLES) {
       this.analyzedHistory.shift();
@@ -98,13 +105,16 @@ export class SyncedVideoBuffer {
 
   /**
    * Renders the delayed frame matching (now - delayMs) and its interpolated iris masks onto the sibling canvas.
-   * Respects border fade transparency, selective debug layers, and optional mask hiding.
+   * Respects border fade transparency, whisker paint styling, selective debug layers, and optional mask hiding.
    */
   renderDelayedFrame(now, delayMs, {
     maskOpacity = 1,
     borderFade = 0.35,
     irisStyle = 'black',
     irisHeartColor = '#ff4d8d',
+    whiskerEnabled = false,
+    whiskerColor = '#1c1917',
+    whiskerOpacity = 0.85,
     debugOverlay = false,
     debugShowBoxes = true,
     debugShowFaceMesh = true,
@@ -137,7 +147,7 @@ export class SyncedVideoBuffer {
 
     this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
 
-    const { masks, debugFaces } = this.getMasksForTimestamp(entry.capturedAt);
+    const { masks, debugFaces, whiskers } = this.getMasksForTimestamp(entry.capturedAt);
     if (!(debugOverlay && debugHideMasks)) {
       // Reuse the visibility decision when a display refresh repeats this frame.
       const latest = this.analyzedHistory.at(-1);
@@ -147,6 +157,14 @@ export class SyncedVideoBuffer {
       }
       const visible = entry.visibleMasks;
       this.drawMasksOnFrame(visible, targetW, targetH, { maskOpacity, borderFade, irisStyle, irisHeartColor });
+      if (whiskerEnabled && whiskers.length > 0) {
+        WhiskerRenderer.drawWhiskers(
+          this.context,
+          whiskers,
+          { x: 0, y: 0, width: targetW, height: targetH },
+          { whiskerColor, whiskerOpacity },
+        );
+      }
     }
     if (debugOverlay && debugFaces.length > 0) {
       DebugOverlayRenderer.drawDebugFaces(this.context, debugFaces, { x: 0, y: 0, width: targetW, height: targetH }, {
@@ -166,12 +184,12 @@ export class SyncedVideoBuffer {
   }
 
   /**
-   * Computes smoothly interpolated iris masks and debug faces for any buffered frame timestamp.
+   * Computes smoothly interpolated iris masks, cheek whiskers, and debug faces for any buffered frame timestamp.
    * Bridges brief single-frame misses across adjacent non-empty samples to prevent flicker.
    */
   getMasksForTimestamp(timestamp) {
     const history = this.analyzedHistory;
-    if (!history.length) return { masks: [], debugFaces: [] };
+    if (!history.length) return { masks: [], debugFaces: [], whiskers: [] };
 
     let beforeIdx = -1;
     let afterIdx = -1;
@@ -185,18 +203,19 @@ export class SyncedVideoBuffer {
 
     let before = beforeIdx >= 0 ? history[beforeIdx] : null;
     let after = afterIdx >= 0 ? history[afterIdx] : null;
+    const isEmpty = (sample) => !sample.masks.length && !(sample.whiskers?.length);
 
-    if (before && before.masks.length === 0 && after && after.masks.length === 0) {
+    if (before && isEmpty(before) && after && isEmpty(after)) {
       const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
       const nextValid = this.findValidNeighbor(afterIdx + 1, 1, timestamp, 200);
       if (prevValid && nextValid && nextValid.capturedAt - prevValid.capturedAt <= 260) {
         before = prevValid;
         after = nextValid;
       }
-    } else if (before && after && before.masks.length === 0 && after.masks.length > 0) {
+    } else if (before && after && isEmpty(before) && !isEmpty(after)) {
       const prevValid = this.findValidNeighbor(beforeIdx - 1, -1, timestamp, 200);
       if (prevValid && after.capturedAt - prevValid.capturedAt <= 260) before = prevValid;
-    } else if (before && after && after.masks.length === 0 && before.masks.length > 0) {
+    } else if (before && after && isEmpty(after) && !isEmpty(before)) {
       const nextValid = this.findValidNeighbor(afterIdx + 1, 1, timestamp, 200);
       if (nextValid && nextValid.capturedAt - before.capturedAt <= 260) after = nextValid;
     }
@@ -207,17 +226,22 @@ export class SyncedVideoBuffer {
     }
     if (before && after) {
       if (before === after || after.capturedAt === before.capturedAt) {
-        return { masks: before.masks, debugFaces: before.debugFaces };
+        return { masks: before.masks, debugFaces: before.debugFaces, whiskers: before.whiskers ?? [] };
       }
       const alpha = (timestamp - before.capturedAt) / (after.capturedAt - before.capturedAt);
       return {
         masks: this.interpolateMasks(before.masks, after.masks, alpha),
+        whiskers: WhiskerGeometry.interpolateList(before.whiskers, after.whiskers, alpha),
         debugFaces: alpha < 0.5 ? before.debugFaces : after.debugFaces,
       };
     }
 
     const nearest = before ?? after;
-    return { masks: nearest?.masks ?? [], debugFaces: nearest?.debugFaces ?? [] };
+    return {
+      masks: nearest?.masks ?? [],
+      whiskers: nearest?.whiskers ?? [],
+      debugFaces: nearest?.debugFaces ?? [],
+    };
   }
 
   /**
@@ -228,7 +252,7 @@ export class SyncedVideoBuffer {
     for (let i = startIdx; i >= 0 && i < this.analyzedHistory.length; i += step) {
       const candidate = this.analyzedHistory[i];
       if (Math.abs(timestamp - candidate.capturedAt) > maxDeltaMs) break;
-      if (candidate.masks.length > 0) return candidate;
+      if (candidate.masks.length > 0 || (candidate.whiskers?.length ?? 0) > 0) return candidate;
     }
     return null;
   }

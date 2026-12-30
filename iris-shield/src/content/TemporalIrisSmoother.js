@@ -1,5 +1,6 @@
 import { matchEyes } from './matchEyes.js';
 import { IrisMaskGeometry } from '../shared/IrisMaskGeometry.js';
+import { WhiskerGeometry } from '../shared/WhiskerGeometry.js';
 
 /**
  * Smooths iris positions across frames with EMA filtering and short hold-over hysteresis to prevent flickering.
@@ -17,15 +18,19 @@ export class TemporalIrisSmoother {
   constructor() {
     this.smoothedMasks = [];
     this.lastUpdatedAt = 0;
+    this.smoothedWhiskers = [];
+    this.lastWhiskerUpdatedAt = 0;
   }
 
   /**
-   * Clears smoothed state so seeks or source changes do not drag masks from prior scenes.
+   * Clears smoothed mask and whisker state so seeks or source changes do not drag artifacts across scenes.
    * Called on pause, seeked, ended, or dispose.
    */
   reset() {
     this.smoothedMasks = [];
     this.lastUpdatedAt = 0;
+    this.smoothedWhiskers = [];
+    this.lastWhiskerUpdatedAt = 0;
   }
 
   /**
@@ -80,5 +85,34 @@ export class TemporalIrisSmoother {
     this.smoothedMasks = nextSmoothed;
     this.lastUpdatedAt = now;
     return this.smoothedMasks;
+  }
+
+  /**
+   * Blends fresh cheek whisker geometries into smoothed state with brief hold-over hysteresis.
+   * Prevents painted whiskers from jittering or blinking out across isolated frame misses.
+   */
+  updateWhiskers(freshWhiskers, now = performance.now()) {
+    const incoming = Array.isArray(freshWhiskers) ? freshWhiskers : [];
+    if (!incoming.length) {
+      if (this.smoothedWhiskers.length && now - this.lastWhiskerUpdatedAt <= TemporalIrisSmoother.HOLD_OVER_MS) {
+        return this.smoothedWhiskers;
+      }
+      this.smoothedWhiskers = [];
+      return this.smoothedWhiskers;
+    }
+
+    if (!this.smoothedWhiskers.length || now - this.lastWhiskerUpdatedAt > TemporalIrisSmoother.HOLD_OVER_MS * 2) {
+      this.smoothedWhiskers = incoming;
+      this.lastWhiskerUpdatedAt = now;
+      return this.smoothedWhiskers;
+    }
+
+    this.smoothedWhiskers = WhiskerGeometry.interpolateList(
+      this.smoothedWhiskers,
+      incoming,
+      TemporalIrisSmoother.SMOOTH_ALPHA,
+    );
+    this.lastWhiskerUpdatedAt = now;
+    return this.smoothedWhiskers;
   }
 }

@@ -26,6 +26,10 @@ export class ExtensionSettings {
       clipToEyelids: true,
       eyelidMargin: 0.04,
       maskOpacity: 1.0,
+      whiskerEnabled: false,
+      whiskerColor: '#1c1917',
+      whiskerOpacity: 0.85,
+      whiskerScale: 0.90,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
       videoRenderDimension: 0,
@@ -80,6 +84,12 @@ export class ExtensionSettings {
     this.clipToEyelids = Boolean(state.clipToEyelids);
     this.eyelidMargin = ExtensionSettings.clampNumber(state.eyelidMargin, -0.10, 0.25, defaults.eyelidMargin);
     this.maskOpacity = ExtensionSettings.clampNumber(state.maskOpacity, 0.30, 1.0, defaults.maskOpacity);
+    this.whiskerEnabled = Boolean(state.whiskerEnabled);
+    this.whiskerColor = /^#[0-9a-f]{6}$/i.test(String(state.whiskerColor ?? ''))
+      ? String(state.whiskerColor).toLowerCase()
+      : defaults.whiskerColor;
+    this.whiskerOpacity = ExtensionSettings.clampNumber(state.whiskerOpacity, 0.15, 1.0, defaults.whiskerOpacity);
+    this.whiskerScale = ExtensionSettings.clampNumber(state.whiskerScale, 0.50, 1.40, defaults.whiskerScale);
     this.maxInferenceDimension = ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension))
       ? Number(state.maxInferenceDimension)
       : defaults.maxInferenceDimension;
@@ -162,6 +172,8 @@ export class ExtensionSettings {
       this.irisRoundness.toFixed(2),
       this.clipToEyelids ? 1 : 0,
       this.eyelidMargin.toFixed(2),
+      this.whiskerEnabled ? 1 : 0,
+      this.whiskerScale.toFixed(2),
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0,
@@ -187,6 +199,10 @@ export class ExtensionSettings {
       clipToEyelids: this.clipToEyelids,
       eyelidMargin: this.eyelidMargin,
       maskOpacity: this.maskOpacity,
+      whiskerEnabled: this.whiskerEnabled,
+      whiskerColor: this.whiskerColor,
+      whiskerOpacity: this.whiskerOpacity,
+      whiskerScale: this.whiskerScale,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
       videoRenderDimension: this.videoRenderDimension,

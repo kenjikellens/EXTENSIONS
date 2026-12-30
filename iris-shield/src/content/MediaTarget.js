@@ -10,6 +10,7 @@ export class MediaTarget {
     this.element = element;
     this.callbacks = callbacks;
     this.masks = [];
+    this.whiskers = [];
     this.debugFaces = [];
     this.femaleFaceCount = 0;
     this.isVisible = false;
@@ -39,6 +40,7 @@ export class MediaTarget {
   dispose() {
     this.isDisposed = true;
     this.masks = [];
+    this.whiskers = [];
     this.debugFaces = [];
     this.femaleFaceCount = 0;
   }
@@ -130,6 +132,14 @@ export class MediaTarget {
   }
 
   /**
+   * Returns cheek whisker geometries to draw for the current render timestamp.
+   * Subclasses such as VideoMediaTarget can override this for motion prediction or buffer sync.
+   */
+  getRenderableWhiskers(_now = 0) {
+    return this.whiskers;
+  }
+
+  /**
    * Returns debug face annotations aligned to the current render timestamp.
    * Subclasses such as VideoMediaTarget can offset lookup to match external frame buffers.
    */
@@ -138,12 +148,13 @@ export class MediaTarget {
   }
 
   /**
-   * Stores newly computed IrisMaskGeometry instances and debug boxes, then schedules a repaint.
-   * Clears existing masks when no qualifying faces are present.
+   * Stores newly computed IrisMaskGeometry, WhiskerGeometry, and debug boxes, then schedules a repaint.
+   * Clears existing overlays when no qualifying faces are present.
    */
-  applyAnalysisResult(masks, femaleFaceCount, debugFaces = []) {
+  applyAnalysisResult(masks, femaleFaceCount, debugFaces = [], whiskers = []) {
     if (this.isDisposed) return;
     this.masks = masks;
+    this.whiskers = whiskers;
     this.femaleFaceCount = femaleFaceCount;
     this.debugFaces = debugFaces;
     this.callbacks.onMasksUpdated();

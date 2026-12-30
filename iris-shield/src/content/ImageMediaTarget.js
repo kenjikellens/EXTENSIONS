@@ -85,17 +85,17 @@ export class ImageMediaTarget extends MediaTarget {
       const dataUrl = await this.obtainDataUrl(currentSrc);
       if (!dataUrl || this.isDisposed) return;
 
-      const { masks, femaleFaceCount, debugFaces } = await this.callbacks.analyzeFrame(dataUrl);
+      const { masks, whiskers = [], femaleFaceCount, debugFaces } = await this.callbacks.analyzeFrame(dataUrl);
       if (this.isDisposed) return;
 
       this.analyzedSignature = signature;
       this.isProtected = false;
-      this.applyAnalysisResult(masks, femaleFaceCount, debugFaces);
+      this.applyAnalysisResult(masks, femaleFaceCount, debugFaces, whiskers);
     } catch (error) {
       if (error?.name === 'SecurityError' || error?.isFetchError) {
         this.isProtected = true;
       }
-      this.applyAnalysisResult([], 0, []);
+      this.applyAnalysisResult([], 0, [], []);
     } finally {
       this.isAnalyzing = false;
     }

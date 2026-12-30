@@ -23,6 +23,10 @@ var ExtensionSettings = class _ExtensionSettings {
       clipToEyelids: true,
       eyelidMargin: 0.04,
       maskOpacity: 1,
+      whiskerEnabled: false,
+      whiskerColor: "#1c1917",
+      whiskerOpacity: 0.85,
+      whiskerScale: 0.9,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
       videoRenderDimension: 0,
@@ -70,6 +74,10 @@ var ExtensionSettings = class _ExtensionSettings {
     this.clipToEyelids = Boolean(state.clipToEyelids);
     this.eyelidMargin = _ExtensionSettings.clampNumber(state.eyelidMargin, -0.1, 0.25, defaults.eyelidMargin);
     this.maskOpacity = _ExtensionSettings.clampNumber(state.maskOpacity, 0.3, 1, defaults.maskOpacity);
+    this.whiskerEnabled = Boolean(state.whiskerEnabled);
+    this.whiskerColor = /^#[0-9a-f]{6}$/i.test(String(state.whiskerColor ?? "")) ? String(state.whiskerColor).toLowerCase() : defaults.whiskerColor;
+    this.whiskerOpacity = _ExtensionSettings.clampNumber(state.whiskerOpacity, 0.15, 1, defaults.whiskerOpacity);
+    this.whiskerScale = _ExtensionSettings.clampNumber(state.whiskerScale, 0.5, 1.4, defaults.whiskerScale);
     this.maxInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension)) ? Number(state.maxInferenceDimension) : defaults.maxInferenceDimension;
     this.videoInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.videoInferenceDimension)) ? Number(state.videoInferenceDimension) : defaults.videoInferenceDimension;
     this.videoRenderDimension = _ExtensionSettings.VIDEO_RENDER_DIMENSIONS.includes(Number(state.videoRenderDimension)) ? Number(state.videoRenderDimension) : defaults.videoRenderDimension;
@@ -141,6 +149,8 @@ var ExtensionSettings = class _ExtensionSettings {
       this.irisRoundness.toFixed(2),
       this.clipToEyelids ? 1 : 0,
       this.eyelidMargin.toFixed(2),
+      this.whiskerEnabled ? 1 : 0,
+      this.whiskerScale.toFixed(2),
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0
@@ -165,6 +175,10 @@ var ExtensionSettings = class _ExtensionSettings {
       clipToEyelids: this.clipToEyelids,
       eyelidMargin: this.eyelidMargin,
       maskOpacity: this.maskOpacity,
+      whiskerEnabled: this.whiskerEnabled,
+      whiskerColor: this.whiskerColor,
+      whiskerOpacity: this.whiskerOpacity,
+      whiskerScale: this.whiskerScale,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
       videoRenderDimension: this.videoRenderDimension,
@@ -231,6 +245,7 @@ var PopupController = class {
     this.elements = {
       globalToggle: document.getElementById("global-toggle"),
       siteToggle: document.getElementById("site-toggle"),
+      whiskerToggle: document.getElementById("whisker-toggle"),
       currentHost: document.getElementById("current-host"),
       statusBadge: document.getElementById("status-badge"),
       statFaces: document.getElementById("stat-faces"),
@@ -260,6 +275,9 @@ var PopupController = class {
     this.elements.siteToggle.addEventListener("change", async () => {
       await this.handleSiteToggle();
     });
+    this.elements.whiskerToggle.addEventListener("change", async () => {
+      await this.handleWhiskerToggle();
+    });
     this.elements.openOptions.addEventListener("click", async () => {
       await chrome.runtime.openOptionsPage();
     });
@@ -270,7 +288,7 @@ var PopupController = class {
    */
   applySwitchFallbackIfNeeded() {
     if ("switch" in HTMLInputElement.prototype) return;
-    for (const input of [this.elements.globalToggle, this.elements.siteToggle]) {
+    for (const input of [this.elements.globalToggle, this.elements.siteToggle, this.elements.whiskerToggle]) {
       input.setAttribute("role", "switch");
       input.classList.add("switch-fallback");
     }
@@ -308,6 +326,15 @@ var PopupController = class {
     this.renderSettings();
   }
   /**
+   * Persists the whisker paint toggle state and updates popup switch accessibility state.
+   * Writes updated settings to chrome.storage.local so active tabs show or hide whiskers immediately.
+   */
+  async handleWhiskerToggle() {
+    this.settings.whiskerEnabled = this.elements.whiskerToggle.checked;
+    await this.settings.saveToStorage();
+    this.renderSettings();
+  }
+  /**
    * Updates switch values, accessibility attributes, host label, and status badge in the popup DOM.
    * Disables the per-site switch when the global switch is off or on non-web tabs.
    */
@@ -318,6 +345,9 @@ var PopupController = class {
     this.elements.siteToggle.disabled = !this.settings.enabled || !this.currentHost;
     this.elements.siteToggle.checked = isHostActive && Boolean(this.currentHost);
     this.elements.siteToggle.setAttribute("aria-checked", String(this.elements.siteToggle.checked));
+    this.elements.whiskerToggle.disabled = !this.settings.enabled;
+    this.elements.whiskerToggle.checked = this.settings.whiskerEnabled;
+    this.elements.whiskerToggle.setAttribute("aria-checked", String(this.settings.whiskerEnabled));
     this.elements.currentHost.textContent = this.currentHost || "Niet beschikbaar op deze pagina";
     this.elements.statusBadge.textContent = isHostActive ? "Actief" : "Gepauzeerd";
     this.elements.statusBadge.classList.toggle("is-paused", !isHostActive);

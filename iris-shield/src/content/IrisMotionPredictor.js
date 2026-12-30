@@ -19,6 +19,9 @@ export class IrisMotionPredictor {
     this.currentMasks = [];
     this.velocities = [];
     this.capturedAt = 0;
+    this.currentWhiskers = [];
+    this.whiskerVelocities = [];
+    this.whiskerCapturedAt = 0;
   }
 
   /**
@@ -27,6 +30,7 @@ export class IrisMotionPredictor {
    */
   resetMotion() {
     this.velocities = this.currentMasks.map(() => ({ vx: 0, vy: 0 }));
+    this.whiskerVelocities = this.currentWhiskers.map(() => ({ vx: 0, vy: 0 }));
   }
 
   /**
@@ -91,6 +95,70 @@ export class IrisMotionPredictor {
         scleraRgb: mask.scleraRgb,
         eyelidPolygon: mask.eyelidPolygon.map(([px, py]) => [px + dx, py + dy]),
       });
+    });
+  }
+
+  /**
+   * Updates damped face velocities for whisker geometry interpolation between video inferences.
+   * Matches each face's cheek centroid against the prior frame within MAX_LINK_DISTANCE.
+   */
+  updateWhiskerSample(whiskers, capturedAt) {
+    const dt = capturedAt - this.whiskerCapturedAt;
+    const prevList = this.currentWhiskers;
+    if (!prevList.length || dt <= 8 || dt > IrisMotionPredictor.MAX_STALE_MS) {
+      this.currentWhiskers = whiskers;
+      this.whiskerCapturedAt = capturedAt;
+      this.whiskerVelocities = whiskers.map(() => ({ vx: 0, vy: 0 }));
+      return;
+    }
+
+    const usedPrev = new Set();
+    const nextVelocities = whiskers.map((item) => {
+      const [cx, cy] = item.getCentroid();
+      let best = null;
+      let bestDist = IrisMotionPredictor.MAX_LINK_DISTANCE * 1.5;
+      for (const prev of prevList) {
+        if (usedPrev.has(prev)) continue;
+        const [px, py] = prev.getCentroid();
+        const d = Math.hypot(cx - px, cy - py);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = prev;
+        }
+      }
+      if (!best) return { vx: 0, vy: 0 };
+      usedPrev.add(best);
+      const [px, py] = best.getCentroid();
+      return {
+        vx: ((cx - px) / dt) * IrisMotionPredictor.VELOCITY_DAMPING,
+        vy: ((cy - py) / dt) * IrisMotionPredictor.VELOCITY_DAMPING,
+      };
+    });
+
+    this.currentWhiskers = whiskers;
+    this.whiskerVelocities = nextVelocities;
+    this.whiskerCapturedAt = capturedAt;
+  }
+
+  /**
+   * Returns WhiskerGeometry instances shifted forward by elapsed frame latency during active motion prediction.
+   * Clamps displacement inside [-MAX_SHIFT_RATIO, MAX_SHIFT_RATIO] to avoid overshoot on scene cuts.
+   */
+  getPredictedWhiskers(now = performance.now(), enabled = true) {
+    if (!enabled || !this.currentWhiskers.length || !this.whiskerCapturedAt) {
+      return this.currentWhiskers;
+    }
+    const elapsed = now - this.whiskerCapturedAt;
+    if (elapsed <= 0 || elapsed > IrisMotionPredictor.MAX_STALE_MS) {
+      return this.currentWhiskers;
+    }
+    const leadMs = Math.min(elapsed, IrisMotionPredictor.MAX_LEAD_MS);
+    return this.currentWhiskers.map((item, idx) => {
+      const vel = this.whiskerVelocities[idx];
+      if (!vel || (vel.vx === 0 && vel.vy === 0)) return item;
+      const dx = IrisMotionPredictor.clampShift(vel.vx * leadMs);
+      const dy = IrisMotionPredictor.clampShift(vel.vy * leadMs);
+      return item.shiftBy(dx, dy);
     });
   }
 

@@ -23,6 +23,10 @@ var ExtensionSettings = class _ExtensionSettings {
       clipToEyelids: true,
       eyelidMargin: 0.04,
       maskOpacity: 1,
+      whiskerEnabled: false,
+      whiskerColor: "#1c1917",
+      whiskerOpacity: 0.85,
+      whiskerScale: 0.9,
       maxInferenceDimension: 1280,
       videoInferenceDimension: 640,
       videoRenderDimension: 0,
@@ -70,6 +74,10 @@ var ExtensionSettings = class _ExtensionSettings {
     this.clipToEyelids = Boolean(state.clipToEyelids);
     this.eyelidMargin = _ExtensionSettings.clampNumber(state.eyelidMargin, -0.1, 0.25, defaults.eyelidMargin);
     this.maskOpacity = _ExtensionSettings.clampNumber(state.maskOpacity, 0.3, 1, defaults.maskOpacity);
+    this.whiskerEnabled = Boolean(state.whiskerEnabled);
+    this.whiskerColor = /^#[0-9a-f]{6}$/i.test(String(state.whiskerColor ?? "")) ? String(state.whiskerColor).toLowerCase() : defaults.whiskerColor;
+    this.whiskerOpacity = _ExtensionSettings.clampNumber(state.whiskerOpacity, 0.15, 1, defaults.whiskerOpacity);
+    this.whiskerScale = _ExtensionSettings.clampNumber(state.whiskerScale, 0.5, 1.4, defaults.whiskerScale);
     this.maxInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.maxInferenceDimension)) ? Number(state.maxInferenceDimension) : defaults.maxInferenceDimension;
     this.videoInferenceDimension = _ExtensionSettings.INFERENCE_DIMENSIONS.includes(Number(state.videoInferenceDimension)) ? Number(state.videoInferenceDimension) : defaults.videoInferenceDimension;
     this.videoRenderDimension = _ExtensionSettings.VIDEO_RENDER_DIMENSIONS.includes(Number(state.videoRenderDimension)) ? Number(state.videoRenderDimension) : defaults.videoRenderDimension;
@@ -141,6 +149,8 @@ var ExtensionSettings = class _ExtensionSettings {
       this.irisRoundness.toFixed(2),
       this.clipToEyelids ? 1 : 0,
       this.eyelidMargin.toFixed(2),
+      this.whiskerEnabled ? 1 : 0,
+      this.whiskerScale.toFixed(2),
       this.maxInferenceDimension,
       this.backend,
       this.debugOverlay ? 1 : 0
@@ -165,6 +175,10 @@ var ExtensionSettings = class _ExtensionSettings {
       clipToEyelids: this.clipToEyelids,
       eyelidMargin: this.eyelidMargin,
       maskOpacity: this.maskOpacity,
+      whiskerEnabled: this.whiskerEnabled,
+      whiskerColor: this.whiskerColor,
+      whiskerOpacity: this.whiskerOpacity,
+      whiskerScale: this.whiskerScale,
       maxInferenceDimension: this.maxInferenceDimension,
       videoInferenceDimension: this.videoInferenceDimension,
       videoRenderDimension: this.videoRenderDimension,
@@ -248,6 +262,13 @@ var OptionsController = class {
       maskOpacity: document.getElementById("mask-opacity"),
       maskOpacityOut: document.getElementById("mask-opacity-out"),
       clipEyelids: document.getElementById("clip-eyelids"),
+      whiskerEnabled: document.getElementById("whisker-enabled"),
+      whiskerColor: document.getElementById("whisker-color"),
+      whiskerColorOut: document.getElementById("whisker-color-out"),
+      whiskerOpacity: document.getElementById("whisker-opacity"),
+      whiskerOpacityOut: document.getElementById("whisker-opacity-out"),
+      whiskerScale: document.getElementById("whisker-scale"),
+      whiskerScaleOut: document.getElementById("whisker-scale-out"),
       videoInterval: document.getElementById("video-interval"),
       videoIntervalOut: document.getElementById("video-interval-out"),
       videoInferenceDimension: document.getElementById("video-inference-dimension"),
@@ -295,6 +316,7 @@ var OptionsController = class {
     if ("switch" in HTMLInputElement.prototype) return;
     const switches = [
       this.elements.clipEyelids,
+      this.elements.whiskerEnabled,
       this.elements.videoBufferSync,
       this.elements.fastVideoTracking,
       this.elements.motionCompensation,
@@ -333,6 +355,10 @@ var OptionsController = class {
       this.elements.eyelidMargin,
       this.elements.maskOpacity,
       this.elements.clipEyelids,
+      this.elements.whiskerEnabled,
+      this.elements.whiskerColor,
+      this.elements.whiskerOpacity,
+      this.elements.whiskerScale,
       this.elements.videoInterval,
       this.elements.videoInferenceDimension,
       this.elements.videoRenderDimension,
@@ -388,6 +414,10 @@ var OptionsController = class {
       eyelidMargin: Number(this.elements.eyelidMargin.value) / 100,
       maskOpacity: Number(this.elements.maskOpacity.value) / 100,
       clipToEyelids: this.elements.clipEyelids.checked,
+      whiskerEnabled: this.elements.whiskerEnabled.checked,
+      whiskerColor: this.elements.whiskerColor.value,
+      whiskerOpacity: Number(this.elements.whiskerOpacity.value) / 100,
+      whiskerScale: Number(this.elements.whiskerScale.value),
       videoIntervalMs: Number(this.elements.videoInterval.value),
       videoInferenceDimension: Number(this.elements.videoInferenceDimension.value),
       videoRenderDimension: Number(this.elements.videoRenderDimension.value),
@@ -423,6 +453,11 @@ var OptionsController = class {
     this.elements.maskOpacity.value = String(Math.round(this.settings.maskOpacity * 100));
     this.elements.clipEyelids.checked = this.settings.clipToEyelids;
     this.elements.clipEyelids.setAttribute("aria-checked", String(this.settings.clipToEyelids));
+    this.elements.whiskerEnabled.checked = this.settings.whiskerEnabled;
+    this.elements.whiskerEnabled.setAttribute("aria-checked", String(this.settings.whiskerEnabled));
+    this.elements.whiskerColor.value = this.settings.whiskerColor;
+    this.elements.whiskerOpacity.value = String(Math.round(this.settings.whiskerOpacity * 100));
+    this.elements.whiskerScale.value = this.settings.whiskerScale.toFixed(2);
     this.elements.videoInterval.value = String(this.settings.videoIntervalMs);
     this.elements.videoInferenceDimension.value = String(this.settings.videoInferenceDimension);
     this.elements.videoRenderDimension.value = String(this.settings.videoRenderDimension);
@@ -467,6 +502,9 @@ var OptionsController = class {
     this.elements.irisEdgeFadeOut.textContent = `${Math.round(this.settings.irisEdgeFade * 100)}%`;
     this.elements.eyelidMarginOut.textContent = marginPct > 0 ? `+${marginPct}%` : `${marginPct}%`;
     this.elements.maskOpacityOut.textContent = `${Math.round(this.settings.maskOpacity * 100)}%`;
+    this.elements.whiskerColorOut.textContent = this.settings.whiskerColor.toUpperCase();
+    this.elements.whiskerOpacityOut.textContent = `${Math.round(this.settings.whiskerOpacity * 100)}%`;
+    this.elements.whiskerScaleOut.textContent = `${this.settings.whiskerScale.toFixed(2)}x`;
     this.elements.videoIntervalOut.textContent = this.settings.videoIntervalMs === 0 ? "0 ms (direct)" : `${this.settings.videoIntervalMs} ms`;
     this.elements.videoBufferDelayOut.textContent = `${this.settings.videoBufferDelayMs} ms`;
     this.elements.minElementSizeOut.textContent = `${this.settings.minElementSizePx} px`;

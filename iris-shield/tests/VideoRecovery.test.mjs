@@ -144,3 +144,105 @@ test('EyeVisibility filter drops occluded masks while preserving unshifted landm
   const result = vis.filter({}, [keptMask, occludedMask], 400, 200);
   assert.deepEqual(result, [keptMask]);
 });
+
+test('toggling audio delay reuses cached MediaElementSource without closing AudioContext', async (t) => {
+  const { SyncedAudioDelay } = await import('../src/content/SyncedAudioDelay.js');
+  let createSourceCalls = 0;
+  let closedCalls = 0;
+  let lastGainValue = -1;
+  const mockVideo = { src: 'https://example.com/video.mp4' };
+  const mockLocation = globalThis.window;
+  globalThis.window = { location: { href: 'https://example.com/watch', origin: 'https://example.com' } };
+  globalThis.document = { addEventListener() {}, removeEventListener() {} };
+  globalThis.AudioContext = class {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 0;
+      this.destination = {};
+    }
+    addEventListener() {}
+    async resume() {}
+    createGain() {
+      return {
+        connect() {},
+        disconnect() {},
+        gain: {
+          cancelScheduledValues() {},
+          setValueAtTime(v) { lastGainValue = v; },
+          linearRampToValueAtTime() {},
+        },
+      };
+    }
+    createMediaElementSource() {
+      createSourceCalls += 1;
+      return { connect() {}, disconnect() {} };
+    }
+    createDelay() {
+      return { delayTime: { value: 0 }, connect() {}, disconnect() {} };
+    }
+    close() {
+      closedCalls += 1;
+      this.state = 'closed';
+    }
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+    delete globalThis.document;
+    if (mockLocation) globalThis.window = mockLocation;
+    else delete globalThis.window;
+  });
+
+  const first = new SyncedAudioDelay(mockVideo);
+  assert.equal(await first.syncDelay(300), true);
+  first.dispose();
+  assert.equal(closedCalls, 0);
+  assert.equal(lastGainValue, 1);
+
+  const second = new SyncedAudioDelay(mockVideo);
+  assert.equal(await second.syncDelay(300), true);
+  assert.equal(createSourceCalls, 1);
+  assert.equal(closedCalls, 0);
+});
+
+test('flushFramesOnly retains analyzedHistory so SmoothFrames overlay lookup stays synced', async () => {
+  const { IrisMaskGeometry } = await import('../src/shared/IrisMaskGeometry.js');
+  const closedHandles = [];
+  const buffer = new SyncedVideoBuffer();
+  buffer.frames = [{ capturedAt: 100, handle: { close: () => closedHandles.push(100) } }];
+  buffer.canvas = { style: { display: 'block' } };
+  buffer.isVisibleOnScreen = true;
+  buffer.attachAnalysisResult(100, [new IrisMaskGeometry({ cx: 0.4, cy: 0.5, rx: 0.02, ry: 0.03 })]);
+
+  buffer.flushFramesOnly();
+  assert.deepEqual(closedHandles, [100]);
+  assert.equal(buffer.frames.length, 0);
+  assert.equal(buffer.canvas.style.display, 'none');
+  assert.equal(buffer.getMasksForTimestamp(140).masks.length, 1);
+});
+
+test('AnalysisPriorityQueue runs queued video frames before image batches and coalesces per mediaId', async () => {
+  const { AnalysisPriorityQueue } = await import('../src/offscreen/AnalysisPriorityQueue.js');
+  const processed = [];
+  let releaseFirst;
+  const queue = new AnalysisPriorityQueue(async ({ dataUrl, mediaId }) => {
+    processed.push(`${mediaId || 'img'}:${dataUrl}`);
+    if (processed.length === 1) {
+      await new Promise((resolve) => { releaseFirst = resolve; });
+    }
+    return { masks: [], femaleFaceCount: 0, debugFaces: [] };
+  });
+
+  const responses = [];
+  queue.enqueue({ dataUrl: 'thumb-1' }, (res) => responses.push({ name: 'thumb-1', ...res }));
+  queue.enqueue({ dataUrl: 'thumb-2' }, (res) => responses.push({ name: 'thumb-2', ...res }));
+  queue.enqueue({ dataUrl: 'vid-old', mediaId: 'v1' }, (res) => responses.push({ name: 'vid-old', ...res }));
+  queue.enqueue({ dataUrl: 'vid-new', mediaId: 'v1' }, (res) => responses.push({ name: 'vid-new', ...res }));
+
+  await new Promise((r) => setTimeout(r, 10));
+  releaseFirst();
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.deepEqual(processed, ['img:thumb-1', 'v1:vid-new', 'img:thumb-2']);
+  const supersededEntry = responses.find((r) => r.name === 'vid-old');
+  assert.equal(supersededEntry?.superseded, true);
+});

@@ -16,6 +16,7 @@ export class MediaObserver {
     this.callbacks = callbacks;
     this.targets = new Map();
     this.shadowObservers = new WeakMap();
+    this.activeShadowObservers = new Set();
     this.mutationObserver = null;
     this.rescanTimer = 0;
     this.visibilityRaf = 0;
@@ -71,6 +72,11 @@ export class MediaObserver {
   stop() {
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
+    for (const observer of this.activeShadowObservers) {
+      observer.disconnect();
+    }
+    this.activeShadowObservers.clear();
+    this.shadowObservers = new WeakMap();
 
     if (this.rescanTimer) {
       clearInterval(this.rescanTimer);
@@ -188,6 +194,7 @@ export class MediaObserver {
     const observer = this.createMutationObserver();
     observer.observe(shadowRoot, { childList: true, subtree: true });
     this.shadowObservers.set(shadowRoot, observer);
+    this.activeShadowObservers.add(observer);
   }
 
   /**

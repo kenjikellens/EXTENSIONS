@@ -19,6 +19,8 @@ export class ContentController {
     this.settings = new ExtensionSettings();
     this.overlayHost = new OverlayCanvasHost();
     this.isActive = false;
+    this.activationEpoch = 0;
+    this.syncQueue = Promise.resolve();
     this.statsTimer = 0;
     this.lastError = '';
     this.offscreenReadyPromise = null;
@@ -32,34 +34,48 @@ export class ContentController {
 
   /**
    * Loads persisted settings, activates masking if enabled for the host, and subscribes to setting changes.
-   * Triggers live re-analysis on visible media whenever Advanced Options values change.
+   * Serializes rapid enable/disable toggles so observer start and stop calls never interleave.
    */
   async start() {
     this.settings = await ExtensionSettings.loadFromStorage();
-    await this.syncActiveState();
+    await this.enqueueSync(() => this.syncActiveState());
 
-    chrome.storage.onChanged.addListener(async (changes, areaName) => {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local' || !changes[ExtensionSettings.STORAGE_KEY]) return;
-      this.settings = new ExtensionSettings(changes[ExtensionSettings.STORAGE_KEY].newValue ?? {});
-      const toggled = await this.syncActiveState();
-      if (!toggled && this.isActive) {
-        this.overlayHost.scheduleRender();
-        for (const target of this.mediaObserver.getTargets()) {
-          target.refreshForSettingsChange();
+      const rawNext = changes[ExtensionSettings.STORAGE_KEY].newValue ?? {};
+      this.enqueueSync(async () => {
+        this.settings = new ExtensionSettings(rawNext);
+        const toggled = await this.syncActiveState();
+        if (!toggled && this.isActive) {
+          this.overlayHost.scheduleRender();
+          for (const target of this.mediaObserver.getTargets()) {
+            target.refreshForSettingsChange();
+          }
         }
-      }
+      });
     });
   }
 
   /**
+   * Serializes async state transitions onto a single FIFO promise chain.
+   * Ignores individual errors so subsequent setting updates continue reliably.
+   */
+  enqueueSync(work) {
+    const next = this.syncQueue.then(() => work());
+    this.syncQueue = next.catch(() => {});
+    return next;
+  }
+
+  /**
    * Enables or disables the overlay host and media observer immediately based on current site settings.
-   * Starts offscreen preparation in parallel so media discovery is never blocked.
+   * Increments activationEpoch so stale in-flight offscreen responses are ignored safely.
    */
   async syncActiveState() {
     const shouldBeActive = this.settings.isActiveForHost(window.location.hostname);
     if (shouldBeActive === this.isActive) return false;
 
     this.isActive = shouldBeActive;
+    this.activationEpoch += 1;
     if (shouldBeActive) {
       this.overlayHost.mount(
         () => this.mediaObserver.getTargets(),
@@ -108,7 +124,11 @@ export class ContentController {
    * Ensures offscreen readiness, retries once if the offscreen document restarted, and records diagnostics.
    */
   async analyzeFrame(dataUrl, { mediaId = '', maxInferenceDimension } = {}) {
+    const epoch = this.activationEpoch;
     await this.ensureOffscreenReady();
+    if (!this.isActive || epoch !== this.activationEpoch) {
+      return { masks: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
+    }
     const payload = MessageProtocol.createMessage(
       MessageProtocol.TARGETS.OFFSCREEN,
       MessageProtocol.TYPES.ANALYZE_FRAME,
@@ -136,10 +156,14 @@ export class ContentController {
       response = null;
     }
 
-    if (!response) {
+    if (!response && this.isActive && epoch === this.activationEpoch) {
       this.offscreenReadyPromise = null;
       await this.ensureOffscreenReady();
       response = await chrome.runtime.sendMessage(payload);
+    }
+
+    if (!this.isActive || epoch !== this.activationEpoch || response?.superseded) {
+      return { masks: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
     }
 
     if (!response?.ok) {
@@ -158,6 +182,7 @@ export class ContentController {
       masks,
       femaleFaceCount: Number(response.femaleFaceCount ?? 0),
       debugFaces: Array.isArray(response.debugFaces) ? response.debugFaces : [],
+      superseded: false,
     };
   }
 

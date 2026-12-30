@@ -4,6 +4,7 @@ import { IrisMotionPredictor } from './IrisMotionPredictor.js';
 import { TemporalIrisSmoother } from './TemporalIrisSmoother.js';
 import { SyncedAudioDelay } from './SyncedAudioDelay.js';
 import { SyncedVideoBuffer } from './SyncedVideoBuffer.js';
+import { ExternalVideoOverlayDetector } from './ExternalVideoOverlayDetector.js';
 
 /**
  * Tracks a <video> element non-invasively, supporting optional Shadow-DOM buffer delay and audio sync.
@@ -23,6 +24,10 @@ export class VideoMediaTarget extends MediaTarget {
     this.audioDelay = new SyncedAudioDelay(element);
     this.videoBuffer = new SyncedVideoBuffer(element);
     this.isBufferRenderingActive = false;
+    this.activeExternalOverlay = null;
+    this.sourceFrameDurationMs = 33.33;
+    this.lastMediaTime = -1;
+    this.lastPresentedFrames = 0;
     this.visibility = new EyeVisibility();
     this.generation = 0;
     this.displayDelay = 0;
@@ -36,6 +41,8 @@ export class VideoMediaTarget extends MediaTarget {
 
     this.boundReset = () => {
       this.generation++;
+      this.lastMediaTime = -1;
+      this.lastPresentedFrames = 0;
       this.smoother.reset();
       this.motionPredictor.updateSample([], 0);
       this.videoBuffer.flush();
@@ -182,10 +189,24 @@ export class VideoMediaTarget extends MediaTarget {
   }
 
   /**
-   * Returns motion-compensated smoothed iris masks during playback when buffer sync is inactive.
+   * Returns motion-compensated smoothed iris masks, or timeline-synced masks when SmoothFrames is active.
    * Returns exact smoothed masks when paused.
    */
   getRenderableMasks(now = performance.now()) {
+    if (this.activeExternalOverlay) {
+      const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
+        this.activeExternalOverlay,
+        this.sourceFrameDurationMs,
+      );
+      if (delayMs > 0) {
+        const synced = this.videoBuffer.getMasksForTimestamp(now - delayMs);
+        if (synced.masks.length > 0 || this.videoBuffer.analyzedHistory.length > 0) {
+          return synced.masks;
+        }
+      }
+      return this.masks;
+    }
+
     const enabled = !this.isBufferRenderingActive
       && !this.element.paused
       && !this.element.ended
@@ -196,16 +217,59 @@ export class VideoMediaTarget extends MediaTarget {
   }
 
   /**
+   * Returns debug face snapshots matching the active external overlay delay or latest frame.
+   * Keeps debug overlays visually aligned when SmoothFrames introduces lookahead buffering lag.
+   */
+  getDebugFaces(now = performance.now()) {
+    if (!this.activeExternalOverlay) return this.debugFaces;
+    const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
+      this.activeExternalOverlay,
+      this.sourceFrameDurationMs,
+    );
+    if (delayMs <= 0 || !this.videoBuffer.analyzedHistory.length) return this.debugFaces;
+    return this.videoBuffer.getMasksForTimestamp(now - delayMs).debugFaces;
+  }
+
+  /**
+   * Updates the smoothed estimate of source video frame duration from requestVideoFrameCallback metadata.
+   * Lets mask delay lock onto SmoothFrames' 2x source-frame lookahead across 24/30/60 FPS streams.
+   */
+  updateSourceFrameCadence(metadata) {
+    if (!metadata || !Number.isFinite(metadata.mediaTime)) return;
+    const rate = this.element.playbackRate || 1;
+    const deltaMedia = metadata.mediaTime - this.lastMediaTime;
+    const presentedDelta = this.lastPresentedFrames > 0 && metadata.presentedFrames > this.lastPresentedFrames
+      ? metadata.presentedFrames - this.lastPresentedFrames
+      : 1;
+    this.lastMediaTime = metadata.mediaTime;
+    this.lastPresentedFrames = metadata.presentedFrames || 0;
+    if (deltaMedia <= 0 || rate <= 0) return;
+
+    const frameMs = (deltaMedia / (rate * presentedDelta)) * 1000;
+    if (frameMs >= 6 && frameMs <= 125) {
+      this.sourceFrameDurationMs = this.sourceFrameDurationMs
+        ? this.sourceFrameDurationMs * 0.8 + frameMs * 0.2
+        : frameMs;
+    }
+  }
+
+  /**
    * Starts the frame-sampling and 60 FPS overlay render loops if visible and playing.
-   * Avoids duplicate scheduling when loops are already active.
+   * Yields audio delay setup when another canvas extension already owns video presentation.
    */
   ensureLoopRunning() {
     if (this.isDisposed || this.isProtected || !this.isVisible || this.isLoopRunning) return;
     if (this.element.paused || this.element.ended) return;
 
     this.isLoopRunning = true;
+    this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
     const settings = this.callbacks.getSettings();
-    if (settings.videoBufferSync && !this.element.matches(':fullscreen') && document.pictureInPictureElement !== this.element) {
+    if (
+      settings.videoBufferSync
+      && !this.activeExternalOverlay
+      && !this.element.matches(':fullscreen')
+      && document.pictureInPictureElement !== this.element
+    ) {
       this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
     }
     this.scheduleNextTick();
@@ -234,17 +298,27 @@ export class VideoMediaTarget extends MediaTarget {
 
   /**
    * Schedules the next frame capture callback on requestVideoFrameCallback (or rAF fallback).
-   * Copies non-blocking ImageBitmap frames into SyncedVideoBuffer when buffer sync is enabled.
+   * Skips bitmap buffering when SmoothFrames or another video canvas extension owns the frame surface.
    */
   scheduleNextTick() {
     if (!this.isLoopRunning || this.isDisposed) return;
-    const onTick = () => {
+    const onTick = (metadata) => {
       this.frameHandle = 0;
       if (!this.isLoopRunning || this.isDisposed) return;
 
+      this.updateSourceFrameCadence(metadata);
+      this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
+
       const capturedAt = performance.now();
       const settings = this.callbacks.getSettings();
-      if (settings.videoBufferSync && !this.element.seeking && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
+      if (
+        settings.videoBufferSync
+        && !this.activeExternalOverlay
+        && !this.element.seeking
+        && !this.isProtected
+        && this.element.readyState >= 2
+        && this.hasAnalyzableSize()
+      ) {
         const now = capturedAt;
         const minPushGap = this.getEffectiveDelayMs(settings) / (SyncedVideoBuffer.MAX_BUFFER_FRAMES - 3);
         if (now - this.lastBufferPushAt >= minPushGap) {
@@ -265,12 +339,12 @@ export class VideoMediaTarget extends MediaTarget {
     };
 
     if (this.usesVideoFrameCallback) {
-      this.frameHandle = this.element.requestVideoFrameCallback(() => {
-        onTick();
+      this.frameHandle = this.element.requestVideoFrameCallback((_now, metadata) => {
+        onTick(metadata);
       });
     } else {
       this.frameHandle = requestAnimationFrame(() => {
-        onTick();
+        onTick(null);
       });
     }
   }
@@ -305,8 +379,10 @@ export class VideoMediaTarget extends MediaTarget {
       this.displayRafId = 0;
       if (!this.isLoopRunning || this.isDisposed) return;
 
+      this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
       const settings = this.callbacks.getSettings();
       const canUseBuffer = settings.videoBufferSync
+        && !this.activeExternalOverlay
         && !this.isProtected
         && !this.element.matches(':fullscreen')
         && document.pictureInPictureElement !== this.element;
@@ -338,16 +414,22 @@ export class VideoMediaTarget extends MediaTarget {
         if (!this.isBufferRenderingActive) this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
         this.setBufferRenderingActive(true);
       } else {
-        // A missing frame must not restart the delay ramp on every refresh.
-        if (canUseBuffer) {
+        if (this.activeExternalOverlay) {
+          this.missingSince = null;
+          this.videoBuffer.flushFramesOnly?.();
+          this.audioDelay.bypass();
+          this.setBufferRenderingActive(false);
+        } else if (canUseBuffer) {
           this.videoBuffer.hideCanvas();
           this.missingSince ??= now;
-          if (now - this.missingSince > 250) this.audioDelay.bypass();
+          if (now - this.missingSince > 900) this.audioDelay.bypass();
           this.setBufferRenderingActive(false);
         } else {
           this.useLiveVideo();
         }
-        if (this.masks.length) this.callbacks.onMasksUpdated(false);
+        if (this.masks?.length || this.debugFaces?.length || this.activeExternalOverlay) {
+          this.callbacks.onMasksUpdated(false);
+        }
       }
       if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
         this.scheduleDisplayTick();
@@ -382,14 +464,14 @@ export class VideoMediaTarget extends MediaTarget {
     try {
       const dataUrl = this.captureElementAsDataUrl();
       if (!dataUrl || this.isDisposed) return;
-      const { masks, femaleFaceCount, debugFaces } = await this.callbacks.analyzeFrame(dataUrl, {
+      const { masks, femaleFaceCount, debugFaces, superseded } = await this.callbacks.analyzeFrame(dataUrl, {
         mediaId: this.mediaId,
         maxInferenceDimension: this.getMaxInferenceDimension(),
       });
-      if (!this.isDisposed && !this.isProtected && generation === this.generation) {
-        this.videoBuffer.attachAnalysisResult(capturedAt, masks, debugFaces);
+      if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
         if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
         const smoothed = this.smoother.update(masks, performance.now());
+        this.videoBuffer.attachAnalysisResult(capturedAt, smoothed, debugFaces);
         this.motionPredictor.updateSample(smoothed, capturedAt);
         this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces);
       }

@@ -619,6 +619,13 @@
       return this.masks;
     }
     /**
+     * Returns debug face annotations aligned to the current render timestamp.
+     * Subclasses such as VideoMediaTarget can offset lookup to match external frame buffers.
+     */
+    getDebugFaces(_now = 0) {
+      return this.debugFaces;
+    }
+    /**
      * Stores newly computed IrisMaskGeometry instances and debug boxes, then schedules a repaint.
      * Clears existing masks when no qualifying faces are present.
      */
@@ -1028,20 +1035,38 @@
   // src/content/SyncedAudioDelay.js
   var SyncedAudioDelay = class _SyncedAudioDelay {
     static MAX_DELAY_SECONDS = 2;
+    static videoAudioGraphs = /* @__PURE__ */ new WeakMap();
     /**
      * Initializes audio graph state for a single video element without mutating playback prematurely.
-     * Defers AudioContext creation until user interaction allows running audio cleanly.
+     * Reuses any previously attached Web Audio graph for the element across extension toggles.
      */
     constructor(videoElement) {
       this.video = videoElement;
       this.audioContext = null;
       this.sourceNode = null;
+      this.output = null;
       this.delayNode = null;
       this.isAttached = false;
       this.hasFailed = false;
       this.desiredDelayMs = 0;
       this.lastAppliedDelayMs = -1;
       this.boundResume = () => this.tryResumeAndSync();
+    }
+    /**
+     * Hydrates local Web Audio node references from the per-video WeakMap if already created earlier.
+     * Ensures toggling Iris Shield off and back on never calls createMediaElementSource twice.
+     */
+    restoreCachedGraph() {
+      if (this.isAttached || !this.video || typeof this.video !== "object") return false;
+      const cached = _SyncedAudioDelay.videoAudioGraphs.get(this.video);
+      if (!cached || cached.audioContext?.state === "closed") return false;
+      this.audioContext = cached.audioContext;
+      this.sourceNode = cached.sourceNode;
+      this.output = cached.output;
+      this.delayNode = cached.delayNode;
+      this.lastAppliedDelayMs = cached.lastAppliedDelayMs;
+      this.isAttached = true;
+      return true;
     }
     /**
      * Checks whether the video source can be safely routed through Web Audio without CORS muting.
@@ -1059,12 +1084,14 @@
       }
     }
     /**
-     * Ensures the Web Audio DelayNode graph is attached when possible and updates delayTime.
-     * Waits for user activation if AudioContext starts suspended and skips unsafe cross-origin sources.
+     * Ensures the Web Audio DelayNode graph is attached when needed and updates delayTime.
+     * Defers AudioContext attachment when delay is zero and reuses cached per-video graphs safely.
      */
     async syncDelay(delayMs) {
       this.desiredDelayMs = Math.max(0, Math.min(1e3, Number(delayMs) || 0));
       if (this.hasFailed) return false;
+      this.restoreCachedGraph();
+      if (!this.isAttached && this.desiredDelayMs <= 0) return true;
       if (!this.isAudioRouteSafe()) return false;
       if (!this.audioContext) {
         const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -1110,6 +1137,15 @@
           this.output.connect(this.audioContext.destination);
           this.sourceNode = this.audioContext.createMediaElementSource(this.video);
           this.isAttached = true;
+          if (this.video && typeof this.video === "object") {
+            _SyncedAudioDelay.videoAudioGraphs.set(this.video, {
+              audioContext: this.audioContext,
+              sourceNode: this.sourceNode,
+              output: this.output,
+              delayNode: null,
+              lastAppliedDelayMs: -1
+            });
+          }
         } catch {
           this.hasFailed = true;
           return false;
@@ -1118,11 +1154,14 @@
       this.applyDelay(this.desiredDelayMs);
       return true;
     }
-    // Never modulate a playing delay line. A moving read head bends pitch.
-    // A fresh line also prevents pre-seek audio leaking into the next scene.
+    /**
+     * Swaps in a clean delay line for target latency or restores zero-latency unity gain on bypass.
+     * Preserves audio output without click/mute dropouts when returning to direct pass-through.
+     */
     applyDelay(ms) {
       if (!this.isAttached || this.lastAppliedDelayMs === ms) return;
       const ctx = this.audioContext;
+      const prevMs = this.lastAppliedDelayMs;
       const next = ctx.createDelay(_SyncedAudioDelay.MAX_DELAY_SECONDS);
       next.delayTime.value = ms / 1e3;
       this.delayNode?.disconnect();
@@ -1131,11 +1170,20 @@
       next.connect(this.output);
       this.delayNode = next;
       this.lastAppliedDelayMs = ms;
+      const cached = this.video && typeof this.video === "object" ? _SyncedAudioDelay.videoAudioGraphs.get(this.video) : null;
+      if (cached) {
+        cached.delayNode = next;
+        cached.lastAppliedDelayMs = ms;
+      }
       const gain = this.output.gain;
       gain.cancelScheduledValues(ctx.currentTime);
-      gain.setValueAtTime(0, ctx.currentTime);
-      gain.setValueAtTime(0, ctx.currentTime + ms / 1e3);
-      gain.linearRampToValueAtTime(1, ctx.currentTime + ms / 1e3 + 8e-3);
+      if (ms > 0 && prevMs <= 0) {
+        gain.setValueAtTime(0, ctx.currentTime);
+        gain.setValueAtTime(0, ctx.currentTime + ms / 1e3);
+        gain.linearRampToValueAtTime(1, ctx.currentTime + ms / 1e3 + 8e-3);
+      } else {
+        gain.setValueAtTime(1, ctx.currentTime);
+      }
     }
     bypass() {
       this.desiredDelayMs = 0;
@@ -1161,21 +1209,23 @@
       }
     }
     /**
-     * Releases Web Audio nodes, gesture listeners, and closes the AudioContext when disposed.
-     * Restores clean resource state when the video element leaves the DOM.
+     * Restores direct 0 ms audio pass-through and detaches gesture listeners without closing the AudioContext.
+     * Keeping the cached MediaElementSourceNode running prevents Chromium MSE playback stalls on toggle.
      */
     dispose() {
       document.removeEventListener("pointerdown", this.boundResume, { capture: true });
       document.removeEventListener("keydown", this.boundResume, { capture: true });
       try {
-        this.sourceNode?.disconnect();
-        this.delayNode?.disconnect();
-        this.output?.disconnect();
-        this.audioContext?.close();
+        this.bypass();
+        if (this.audioContext?.state === "suspended") {
+          this.audioContext.resume().catch(() => {
+          });
+        }
       } catch {
       }
       this.sourceNode = null;
       this.delayNode = null;
+      this.output = null;
       this.audioContext = null;
       this.isAttached = false;
     }
@@ -1877,7 +1927,8 @@
       st.transformOrigin = cs.transformOrigin;
       st.borderRadius = cs.borderRadius;
       st.zIndex = cs.zIndex === "auto" ? "" : cs.zIndex;
-      st.clipPath = this.video.controls ? "inset(0 0 52px 0)" : "none";
+      const usesCustomPlayer = typeof this.video.closest === "function" && Boolean(this.video.closest(".html5-video-player, .video-js, .plyr, .jwplayer"));
+      st.clipPath = this.video.controls && !usesCustomPlayer ? "inset(0 0 52px 0)" : "none";
     }
     /**
      * Reveals the buffered video canvas over the video element.
@@ -1898,17 +1949,24 @@
       this.isVisibleOnScreen = false;
     }
     /**
-     * Closes every buffered ImageBitmap and clears history without removing the canvas element.
-     * Called on pause, seek, disable, or source change.
+     * Closes buffered ImageBitmaps and hides the sibling canvas while keeping analyzedHistory intact.
+     * Used when yielding video surface rendering to an external extension such as SmoothFrames.
      */
-    flush() {
+    flushFramesOnly() {
       this.capture = null;
       for (const entry of this.frames) {
         entry?.handle?.close();
       }
       this.frames = [];
-      this.analyzedHistory = [];
       this.hideCanvas();
+    }
+    /**
+     * Closes every buffered ImageBitmap and clears history without removing the canvas element.
+     * Called on pause, seek, disable, or source change.
+     */
+    flush() {
+      this.flushFramesOnly();
+      this.analyzedHistory = [];
     }
     /**
      * Releases all buffered ImageBitmaps, ResizeObserver, and removes the sibling canvas from the DOM.
@@ -1921,6 +1979,95 @@
       this.canvas?.remove();
       this.canvas = null;
       this.context = null;
+    }
+  };
+
+  // src/content/ExternalVideoOverlayDetector.js
+  var ExternalVideoOverlayDetector = class _ExternalVideoOverlayDetector {
+    static OWN_CANVAS_ATTR = "data-iris-shield-video";
+    static SMOOTHFRAMES_ATTR = "data-smoothframes";
+    static MIN_OVERLAP_RATIO = 0.7;
+    static DEFAULT_SMOOTHFRAMES_LAG_MULTIPLIER = 1.85;
+    static MIN_SMOOTHFRAMES_DELAY_MS = 25;
+    static MAX_SMOOTHFRAMES_DELAY_MS = 130;
+    /**
+     * Finds an active non-Iris-Shield sibling canvas covering at least 70% of videoElement's screen box.
+     * Returns { element, isSmoothFrames } when found, or null when the native video surface is unoccluded.
+     */
+    static detect(videoElement) {
+      if (!videoElement?.parentNode || typeof videoElement.getBoundingClientRect !== "function") {
+        return null;
+      }
+      const candidates = _ExternalVideoOverlayDetector.collectCandidateCanvases(videoElement);
+      if (!candidates.length) return null;
+      const videoRect = videoElement.getBoundingClientRect();
+      if (videoRect.width <= 0 || videoRect.height <= 0) return null;
+      for (const canvas of candidates) {
+        if (!_ExternalVideoOverlayDetector.isCanvasActive(canvas, videoRect)) continue;
+        return {
+          element: canvas,
+          isSmoothFrames: canvas.hasAttribute(_ExternalVideoOverlayDetector.SMOOTHFRAMES_ATTR)
+        };
+      }
+      return null;
+    }
+    /**
+     * Estimates the display frame lag in milliseconds for an active external video overlay canvas.
+     * Matches SmoothFrames' 1.5-to-2 source frame lookahead pipeline while leaving unknown overlays at 0 ms.
+     */
+    static estimateDelayMs(overlayInfo, frameDurationMs = 33.33) {
+      if (!overlayInfo) return 0;
+      const explicit = Number(overlayInfo.element?.dataset?.smoothframesDelay);
+      if (Number.isFinite(explicit) && explicit >= 0) {
+        return Math.min(250, explicit);
+      }
+      if (!overlayInfo.isSmoothFrames) return 0;
+      const fd = Number.isFinite(frameDurationMs) && frameDurationMs > 4 ? frameDurationMs : 33.33;
+      return Math.min(
+        _ExternalVideoOverlayDetector.MAX_SMOOTHFRAMES_DELAY_MS,
+        Math.max(
+          _ExternalVideoOverlayDetector.MIN_SMOOTHFRAMES_DELAY_MS,
+          fd * _ExternalVideoOverlayDetector.DEFAULT_SMOOTHFRAMES_LAG_MULTIPLIER
+        )
+      );
+    }
+    /**
+     * Gathers sibling <canvas> elements adjacent to videoElement inside its parent container.
+     * Ignores Iris Shield's own buffered canvas so it never mistakes itself for another extension.
+     */
+    static collectCandidateCanvases(videoElement) {
+      const children = videoElement.parentNode?.children;
+      if (!children) return [];
+      const result = [];
+      for (const node of children) {
+        if (node === videoElement) continue;
+        if (node.tagName === "CANVAS" && !node.hasAttribute(_ExternalVideoOverlayDetector.OWN_CANVAS_ATTR)) {
+          result.push(node);
+        }
+      }
+      return result;
+    }
+    /**
+     * Verifies that a candidate canvas is visually displayed and substantially overlaps videoElement.
+     * Guards cleanly against hidden or non-DOM mock elements during unit tests.
+     */
+    static isCanvasActive(canvas, videoRect) {
+      if (typeof getComputedStyle === "function") {
+        const style = getComputedStyle(canvas);
+        if (style.display === "none" || style.visibility === "hidden" || Number.parseFloat(style.opacity) <= 0.05) {
+          return false;
+        }
+      } else if (canvas.style?.display === "none") {
+        return false;
+      }
+      if (typeof canvas.getBoundingClientRect !== "function") return true;
+      const canvasRect = canvas.getBoundingClientRect();
+      if (canvasRect.width <= 0 || canvasRect.height <= 0) return false;
+      const overlapW = Math.max(0, Math.min(videoRect.right, canvasRect.right) - Math.max(videoRect.left, canvasRect.left));
+      const overlapH = Math.max(0, Math.min(videoRect.bottom, canvasRect.bottom) - Math.max(videoRect.top, canvasRect.top));
+      const overlapArea = overlapW * overlapH;
+      const videoArea = videoRect.width * videoRect.height;
+      return videoArea > 0 && overlapArea / videoArea >= _ExternalVideoOverlayDetector.MIN_OVERLAP_RATIO;
     }
   };
 
@@ -1939,6 +2086,10 @@
       this.audioDelay = new SyncedAudioDelay(element);
       this.videoBuffer = new SyncedVideoBuffer(element);
       this.isBufferRenderingActive = false;
+      this.activeExternalOverlay = null;
+      this.sourceFrameDurationMs = 33.33;
+      this.lastMediaTime = -1;
+      this.lastPresentedFrames = 0;
       this.visibility = new EyeVisibility();
       this.generation = 0;
       this.displayDelay = 0;
@@ -1951,6 +2102,8 @@
       this.isLoopRunning = false;
       this.boundReset = () => {
         this.generation++;
+        this.lastMediaTime = -1;
+        this.lastPresentedFrames = 0;
         this.smoother.reset();
         this.motionPredictor.updateSample([], 0);
         this.videoBuffer.flush();
@@ -2086,25 +2239,69 @@
       return Math.max(80, Math.min(1e3, settings.videoBufferDelayMs ?? 300));
     }
     /**
-     * Returns motion-compensated smoothed iris masks during playback when buffer sync is inactive.
+     * Returns motion-compensated smoothed iris masks, or timeline-synced masks when SmoothFrames is active.
      * Returns exact smoothed masks when paused.
      */
     getRenderableMasks(now = performance.now()) {
+      if (this.activeExternalOverlay) {
+        const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
+          this.activeExternalOverlay,
+          this.sourceFrameDurationMs
+        );
+        if (delayMs > 0) {
+          const synced = this.videoBuffer.getMasksForTimestamp(now - delayMs);
+          if (synced.masks.length > 0 || this.videoBuffer.analyzedHistory.length > 0) {
+            return synced.masks;
+          }
+        }
+        return this.masks;
+      }
       const enabled = !this.isBufferRenderingActive && !this.element.paused && !this.element.ended && Boolean(this.callbacks.getSettings().motionCompensation);
       if (!this.element.paused && now - this.motionPredictor.capturedAt > IrisMotionPredictor.MAX_STALE_MS) return [];
       const masks = this.motionPredictor.getPredictedMasks(now, enabled);
       return this.visibility.filter(this.element, masks, this.element.videoWidth, this.element.videoHeight);
     }
     /**
+     * Returns debug face snapshots matching the active external overlay delay or latest frame.
+     * Keeps debug overlays visually aligned when SmoothFrames introduces lookahead buffering lag.
+     */
+    getDebugFaces(now = performance.now()) {
+      if (!this.activeExternalOverlay) return this.debugFaces;
+      const delayMs = ExternalVideoOverlayDetector.estimateDelayMs(
+        this.activeExternalOverlay,
+        this.sourceFrameDurationMs
+      );
+      if (delayMs <= 0 || !this.videoBuffer.analyzedHistory.length) return this.debugFaces;
+      return this.videoBuffer.getMasksForTimestamp(now - delayMs).debugFaces;
+    }
+    /**
+     * Updates the smoothed estimate of source video frame duration from requestVideoFrameCallback metadata.
+     * Lets mask delay lock onto SmoothFrames' 2x source-frame lookahead across 24/30/60 FPS streams.
+     */
+    updateSourceFrameCadence(metadata) {
+      if (!metadata || !Number.isFinite(metadata.mediaTime)) return;
+      const rate = this.element.playbackRate || 1;
+      const deltaMedia = metadata.mediaTime - this.lastMediaTime;
+      const presentedDelta = this.lastPresentedFrames > 0 && metadata.presentedFrames > this.lastPresentedFrames ? metadata.presentedFrames - this.lastPresentedFrames : 1;
+      this.lastMediaTime = metadata.mediaTime;
+      this.lastPresentedFrames = metadata.presentedFrames || 0;
+      if (deltaMedia <= 0 || rate <= 0) return;
+      const frameMs = deltaMedia / (rate * presentedDelta) * 1e3;
+      if (frameMs >= 6 && frameMs <= 125) {
+        this.sourceFrameDurationMs = this.sourceFrameDurationMs ? this.sourceFrameDurationMs * 0.8 + frameMs * 0.2 : frameMs;
+      }
+    }
+    /**
      * Starts the frame-sampling and 60 FPS overlay render loops if visible and playing.
-     * Avoids duplicate scheduling when loops are already active.
+     * Yields audio delay setup when another canvas extension already owns video presentation.
      */
     ensureLoopRunning() {
       if (this.isDisposed || this.isProtected || !this.isVisible || this.isLoopRunning) return;
       if (this.element.paused || this.element.ended) return;
       this.isLoopRunning = true;
+      this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
       const settings = this.callbacks.getSettings();
-      if (settings.videoBufferSync && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element) {
+      if (settings.videoBufferSync && !this.activeExternalOverlay && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element) {
         this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
       }
       this.scheduleNextTick();
@@ -2131,16 +2328,18 @@
     }
     /**
      * Schedules the next frame capture callback on requestVideoFrameCallback (or rAF fallback).
-     * Copies non-blocking ImageBitmap frames into SyncedVideoBuffer when buffer sync is enabled.
+     * Skips bitmap buffering when SmoothFrames or another video canvas extension owns the frame surface.
      */
     scheduleNextTick() {
       if (!this.isLoopRunning || this.isDisposed) return;
-      const onTick = () => {
+      const onTick = (metadata) => {
         this.frameHandle = 0;
         if (!this.isLoopRunning || this.isDisposed) return;
+        this.updateSourceFrameCadence(metadata);
+        this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
         const capturedAt = performance.now();
         const settings = this.callbacks.getSettings();
-        if (settings.videoBufferSync && !this.element.seeking && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
+        if (settings.videoBufferSync && !this.activeExternalOverlay && !this.element.seeking && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
           const now = capturedAt;
           const minPushGap = this.getEffectiveDelayMs(settings) / (SyncedVideoBuffer.MAX_BUFFER_FRAMES - 3);
           if (now - this.lastBufferPushAt >= minPushGap) {
@@ -2158,12 +2357,12 @@
         }
       };
       if (this.usesVideoFrameCallback) {
-        this.frameHandle = this.element.requestVideoFrameCallback(() => {
-          onTick();
+        this.frameHandle = this.element.requestVideoFrameCallback((_now, metadata) => {
+          onTick(metadata);
         });
       } else {
         this.frameHandle = requestAnimationFrame(() => {
-          onTick();
+          onTick(null);
         });
       }
     }
@@ -2193,8 +2392,9 @@
       this.displayRafId = requestAnimationFrame((now) => {
         this.displayRafId = 0;
         if (!this.isLoopRunning || this.isDisposed) return;
+        this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
         const settings = this.callbacks.getSettings();
-        const canUseBuffer = settings.videoBufferSync && !this.isProtected && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element;
+        const canUseBuffer = settings.videoBufferSync && !this.activeExternalOverlay && !this.isProtected && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element;
         let rendered = false;
         if (canUseBuffer) {
           const delayMs = this.advanceDelay(now, this.getEffectiveDelayMs(settings));
@@ -2221,15 +2421,22 @@
           if (!this.isBufferRenderingActive) this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
           this.setBufferRenderingActive(true);
         } else {
-          if (canUseBuffer) {
+          if (this.activeExternalOverlay) {
+            this.missingSince = null;
+            this.videoBuffer.flushFramesOnly?.();
+            this.audioDelay.bypass();
+            this.setBufferRenderingActive(false);
+          } else if (canUseBuffer) {
             this.videoBuffer.hideCanvas();
             this.missingSince ??= now;
-            if (now - this.missingSince > 250) this.audioDelay.bypass();
+            if (now - this.missingSince > 900) this.audioDelay.bypass();
             this.setBufferRenderingActive(false);
           } else {
             this.useLiveVideo();
           }
-          if (this.masks.length) this.callbacks.onMasksUpdated(false);
+          if (this.masks?.length || this.debugFaces?.length || this.activeExternalOverlay) {
+            this.callbacks.onMasksUpdated(false);
+          }
         }
         if (this.isLoopRunning && !this.isDisposed && !this.element.paused && !this.element.ended) {
           this.scheduleDisplayTick();
@@ -2260,14 +2467,14 @@
       try {
         const dataUrl = this.captureElementAsDataUrl();
         if (!dataUrl || this.isDisposed) return;
-        const { masks, femaleFaceCount, debugFaces } = await this.callbacks.analyzeFrame(dataUrl, {
+        const { masks, femaleFaceCount, debugFaces, superseded } = await this.callbacks.analyzeFrame(dataUrl, {
           mediaId: this.mediaId,
           maxInferenceDimension: this.getMaxInferenceDimension()
         });
-        if (!this.isDisposed && !this.isProtected && generation === this.generation) {
-          this.videoBuffer.attachAnalysisResult(capturedAt, masks, debugFaces);
+        if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
           if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
           const smoothed = this.smoother.update(masks, performance.now());
+          this.videoBuffer.attachAnalysisResult(capturedAt, smoothed, debugFaces);
           this.motionPredictor.updateSample(smoothed, capturedAt);
           this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces);
         }
@@ -2308,6 +2515,7 @@
       this.callbacks = callbacks;
       this.targets = /* @__PURE__ */ new Map();
       this.shadowObservers = /* @__PURE__ */ new WeakMap();
+      this.activeShadowObservers = /* @__PURE__ */ new Set();
       this.mutationObserver = null;
       this.rescanTimer = 0;
       this.visibilityRaf = 0;
@@ -2356,6 +2564,11 @@
     stop() {
       this.mutationObserver?.disconnect();
       this.mutationObserver = null;
+      for (const observer of this.activeShadowObservers) {
+        observer.disconnect();
+      }
+      this.activeShadowObservers.clear();
+      this.shadowObservers = /* @__PURE__ */ new WeakMap();
       if (this.rescanTimer) {
         clearInterval(this.rescanTimer);
         this.rescanTimer = 0;
@@ -2457,6 +2670,7 @@
       const observer = this.createMutationObserver();
       observer.observe(shadowRoot, { childList: true, subtree: true });
       this.shadowObservers.set(shadowRoot, observer);
+      this.activeShadowObservers.add(observer);
     }
     /**
      * Walks a removed DOM subtree to dispose and unregister detached <img> and <video> elements.
@@ -2698,7 +2912,8 @@
       for (const target of targets) {
         if (!target.isVisible || !target.shouldDrawOnOverlayHost()) continue;
         const renderMasks = hideMasksForDebug ? [] : target.getRenderableMasks(now);
-        const hasContent = renderMasks.length > 0 || debugOverlay && target.debugFaces.length > 0;
+        const renderDebugFaces = debugOverlay ? target.getDebugFaces(now) : [];
+        const hasContent = renderMasks.length > 0 || renderDebugFaces.length > 0;
         if (!hasContent) continue;
         const rect = target.element.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) continue;
@@ -2721,8 +2936,8 @@
             irisHeartColor
           });
         }
-        if (debugOverlay && target.debugFaces.length > 0) {
-          this.drawDebugBoxes(ctx, target.debugFaces, rect, contentRect, {
+        if (renderDebugFaces.length > 0) {
+          this.drawDebugBoxes(ctx, renderDebugFaces, rect, contentRect, {
             showBoxes: debugShowBoxes,
             showFaceMesh: debugShowFaceMesh,
             showEyes: debugShowEyes,
@@ -2774,6 +2989,8 @@
       this.settings = new ExtensionSettings();
       this.overlayHost = new OverlayCanvasHost();
       this.isActive = false;
+      this.activationEpoch = 0;
+      this.syncQueue = Promise.resolve();
       this.statsTimer = 0;
       this.lastError = "";
       this.offscreenReadyPromise = null;
@@ -2786,31 +3003,45 @@
     }
     /**
      * Loads persisted settings, activates masking if enabled for the host, and subscribes to setting changes.
-     * Triggers live re-analysis on visible media whenever Advanced Options values change.
+     * Serializes rapid enable/disable toggles so observer start and stop calls never interleave.
      */
     async start() {
       this.settings = await ExtensionSettings.loadFromStorage();
-      await this.syncActiveState();
-      chrome.storage.onChanged.addListener(async (changes, areaName) => {
+      await this.enqueueSync(() => this.syncActiveState());
+      chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== "local" || !changes[ExtensionSettings.STORAGE_KEY]) return;
-        this.settings = new ExtensionSettings(changes[ExtensionSettings.STORAGE_KEY].newValue ?? {});
-        const toggled = await this.syncActiveState();
-        if (!toggled && this.isActive) {
-          this.overlayHost.scheduleRender();
-          for (const target of this.mediaObserver.getTargets()) {
-            target.refreshForSettingsChange();
+        const rawNext = changes[ExtensionSettings.STORAGE_KEY].newValue ?? {};
+        this.enqueueSync(async () => {
+          this.settings = new ExtensionSettings(rawNext);
+          const toggled = await this.syncActiveState();
+          if (!toggled && this.isActive) {
+            this.overlayHost.scheduleRender();
+            for (const target of this.mediaObserver.getTargets()) {
+              target.refreshForSettingsChange();
+            }
           }
-        }
+        });
       });
     }
     /**
+     * Serializes async state transitions onto a single FIFO promise chain.
+     * Ignores individual errors so subsequent setting updates continue reliably.
+     */
+    enqueueSync(work) {
+      const next = this.syncQueue.then(() => work());
+      this.syncQueue = next.catch(() => {
+      });
+      return next;
+    }
+    /**
      * Enables or disables the overlay host and media observer immediately based on current site settings.
-     * Starts offscreen preparation in parallel so media discovery is never blocked.
+     * Increments activationEpoch so stale in-flight offscreen responses are ignored safely.
      */
     async syncActiveState() {
       const shouldBeActive = this.settings.isActiveForHost(window.location.hostname);
       if (shouldBeActive === this.isActive) return false;
       this.isActive = shouldBeActive;
+      this.activationEpoch += 1;
       if (shouldBeActive) {
         this.overlayHost.mount(
           () => this.mediaObserver.getTargets(),
@@ -2856,7 +3087,11 @@
      * Ensures offscreen readiness, retries once if the offscreen document restarted, and records diagnostics.
      */
     async analyzeFrame(dataUrl, { mediaId = "", maxInferenceDimension } = {}) {
+      const epoch = this.activationEpoch;
       await this.ensureOffscreenReady();
+      if (!this.isActive || epoch !== this.activationEpoch) {
+        return { masks: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
+      }
       const payload = MessageProtocol.createMessage(
         MessageProtocol.TARGETS.OFFSCREEN,
         MessageProtocol.TYPES.ANALYZE_FRAME,
@@ -2882,10 +3117,13 @@
       } catch {
         response = null;
       }
-      if (!response) {
+      if (!response && this.isActive && epoch === this.activationEpoch) {
         this.offscreenReadyPromise = null;
         await this.ensureOffscreenReady();
         response = await chrome.runtime.sendMessage(payload);
+      }
+      if (!this.isActive || epoch !== this.activationEpoch || response?.superseded) {
+        return { masks: [], femaleFaceCount: 0, debugFaces: [], superseded: true };
       }
       if (!response?.ok) {
         const errMessage = response?.error ?? "Frame-analyse mislukt";
@@ -2898,7 +3136,8 @@
       return {
         masks,
         femaleFaceCount: Number(response.femaleFaceCount ?? 0),
-        debugFaces: Array.isArray(response.debugFaces) ? response.debugFaces : []
+        debugFaces: Array.isArray(response.debugFaces) ? response.debugFaces : [],
+        superseded: false
       };
     }
     /**

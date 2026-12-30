@@ -130,6 +130,14 @@ export class MediaTarget {
   }
 
   /**
+   * Returns debug face annotations aligned to the current render timestamp.
+   * Subclasses such as VideoMediaTarget can offset lookup to match external frame buffers.
+   */
+  getDebugFaces(_now = 0) {
+    return this.debugFaces;
+  }
+
+  /**
    * Stores newly computed IrisMaskGeometry instances and debug boxes, then schedules a repaint.
    * Clears existing masks when no qualifying faces are present.
    */

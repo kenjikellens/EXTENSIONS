@@ -145,7 +145,8 @@ export class OverlayCanvasHost {
     for (const target of targets) {
       if (!target.isVisible || !target.shouldDrawOnOverlayHost()) continue;
       const renderMasks = hideMasksForDebug ? [] : target.getRenderableMasks(now);
-      const hasContent = renderMasks.length > 0 || (debugOverlay && target.debugFaces.length > 0);
+      const renderDebugFaces = debugOverlay ? target.getDebugFaces(now) : [];
+      const hasContent = renderMasks.length > 0 || renderDebugFaces.length > 0;
       if (!hasContent) continue;
 
       const rect = target.element.getBoundingClientRect();
@@ -172,8 +173,8 @@ export class OverlayCanvasHost {
           irisHeartColor,
         });
       }
-      if (debugOverlay && target.debugFaces.length > 0) {
-        this.drawDebugBoxes(ctx, target.debugFaces, rect, contentRect, {
+      if (renderDebugFaces.length > 0) {
+        this.drawDebugBoxes(ctx, renderDebugFaces, rect, contentRect, {
           showBoxes: debugShowBoxes,
           showFaceMesh: debugShowFaceMesh,
           showEyes: debugShowEyes,

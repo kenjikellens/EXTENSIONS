@@ -358,7 +358,9 @@ export class SyncedVideoBuffer {
     st.transformOrigin = cs.transformOrigin;
     st.borderRadius = cs.borderRadius;
     st.zIndex = cs.zIndex === 'auto' ? '' : cs.zIndex;
-    st.clipPath = this.video.controls ? 'inset(0 0 52px 0)' : 'none';
+    const usesCustomPlayer = typeof this.video.closest === 'function'
+      && Boolean(this.video.closest('.html5-video-player, .video-js, .plyr, .jwplayer'));
+    st.clipPath = this.video.controls && !usesCustomPlayer ? 'inset(0 0 52px 0)' : 'none';
   }
 
   /**
@@ -382,17 +384,25 @@ export class SyncedVideoBuffer {
   }
 
   /**
-   * Closes every buffered ImageBitmap and clears history without removing the canvas element.
-   * Called on pause, seek, disable, or source change.
+   * Closes buffered ImageBitmaps and hides the sibling canvas while keeping analyzedHistory intact.
+   * Used when yielding video surface rendering to an external extension such as SmoothFrames.
    */
-  flush() {
+  flushFramesOnly() {
     this.capture = null;
     for (const entry of this.frames) {
       entry?.handle?.close();
     }
     this.frames = [];
-    this.analyzedHistory = [];
     this.hideCanvas();
+  }
+
+  /**
+   * Closes every buffered ImageBitmap and clears history without removing the canvas element.
+   * Called on pause, seek, disable, or source change.
+   */
+  flush() {
+    this.flushFramesOnly();
+    this.analyzedHistory = [];
   }
 
   /**

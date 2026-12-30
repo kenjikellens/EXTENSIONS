@@ -52726,6 +52726,7 @@ var MediaPipeLandmarkerEngine = class _MediaPipeLandmarkerEngine {
     this.currentConfidence = 0.25;
     this.lastVideoTimestampMs = 0;
     this.activeVideoMediaId = null;
+    this.lastVideoFrameAt = 0;
   }
   /**
    * Loads local WASM files and face_landmarker.task for the requested running mode ('IMAGE' or 'VIDEO').
@@ -52815,10 +52816,12 @@ var MediaPipeLandmarkerEngine = class _MediaPipeLandmarkerEngine {
   async detectFaces(canvas3, { backend = "auto", faceDetectorConfidence = 0.25, mediaId = "" } = {}) {
     let useVideoMode = false;
     if (mediaId) {
-      if (!this.activeVideoMediaId) {
+      const now2 = performance.now();
+      if (!this.activeVideoMediaId || this.activeVideoMediaId !== mediaId && now2 - this.lastVideoFrameAt > 1200) {
         this.activeVideoMediaId = mediaId;
       }
       useVideoMode = this.activeVideoMediaId === mediaId;
+      if (useVideoMode) this.lastVideoFrameAt = now2;
     }
     if (useVideoMode) {
       const landmarker2 = await this.initialize(backend, faceDetectorConfidence, "VIDEO");
@@ -53195,6 +53198,80 @@ var EyeVisibility = class _EyeVisibility {
   }
 };
 
+// src/offscreen/AnalysisPriorityQueue.js
+var AnalysisPriorityQueue = class _AnalysisPriorityQueue {
+  static MAX_IMAGE_QUEUE = 60;
+  /**
+   * Initializes separate video and image queues plus sequential execution tracking.
+   * Video frames always run ahead of static thumbnail batches to keep playback responsive.
+   */
+  constructor(executor, onError = () => {
+  }) {
+    this.executor = executor;
+    this.onError = onError;
+    this.videoQueue = /* @__PURE__ */ new Map();
+    this.imageQueue = [];
+    this.isDraining = false;
+  }
+  /**
+   * Enqueues one analysis job, superseding any unstarted waiting frame for the same video mediaId.
+   * Resolves superseded jobs cleanly so stale frames never pile up during rapid toggling or scrubbing.
+   */
+  enqueue(message, sendResponse) {
+    const mediaId = message?.mediaId ? String(message.mediaId) : "";
+    if (mediaId) {
+      const previous = this.videoQueue.get(mediaId);
+      if (previous) {
+        previous.sendResponse({ ok: true, masks: [], femaleFaceCount: 0, debugFaces: [], superseded: true });
+      }
+      this.videoQueue.set(mediaId, { message, sendResponse });
+    } else {
+      if (this.imageQueue.length >= _AnalysisPriorityQueue.MAX_IMAGE_QUEUE) {
+        const dropped = this.imageQueue.shift();
+        dropped?.sendResponse({ ok: true, masks: [], femaleFaceCount: 0, debugFaces: [], superseded: true });
+      }
+      this.imageQueue.push({ message, sendResponse });
+    }
+    this.drain();
+  }
+  /**
+   * Sequentially runs pending requests, taking waiting video frames before static image requests.
+   * Isolates per-item inference errors so subsequent items continue processing.
+   */
+  async drain() {
+    if (this.isDraining) return;
+    this.isDraining = true;
+    try {
+      while (this.videoQueue.size > 0 || this.imageQueue.length > 0) {
+        const entry = this.takeNext();
+        if (!entry) break;
+        try {
+          const result = await this.executor(entry.message);
+          entry.sendResponse({ ok: true, ...result });
+        } catch (error) {
+          await this.onError(error);
+          entry.sendResponse({ ok: false, error: error?.message ?? "Analyse mislukt" });
+        }
+      }
+    } finally {
+      this.isDraining = false;
+    }
+  }
+  /**
+   * Pops the next highest-priority request, preferring videoQueue entries over imageQueue.
+   * Returns null when both queues are empty.
+   */
+  takeNext() {
+    if (this.videoQueue.size > 0) {
+      const firstKey = this.videoQueue.keys().next().value;
+      const entry = this.videoQueue.get(firstKey);
+      this.videoQueue.delete(firstKey);
+      return entry;
+    }
+    return this.imageQueue.shift() ?? null;
+  }
+};
+
 // src/offscreen/OffscreenAnalyzer.js
 var OffscreenAnalyzer = class {
   /**
@@ -53209,8 +53286,15 @@ var OffscreenAnalyzer = class {
     this.lightingSampler = lightingSampler;
     this.eyeVisibility = eyeVisibility;
     this.mediaPipeUnavailable = false;
-    this.queue = Promise.resolve();
     this.lastStatusReportAt = 0;
+    this.priorityQueue = new AnalysisPriorityQueue(
+      (message) => this.analyzeFrame(message),
+      (error) => this.reportStatus({
+        activeBackend: this.engine.activeBackend,
+        inferenceMs: 0,
+        lastError: error?.message ?? "Analyse mislukt"
+      }, true)
+    );
   }
   /**
    * Registers the chrome.runtime.onMessage listener for offscreen-targeted analysis requests.
@@ -53229,26 +53313,11 @@ var OffscreenAnalyzer = class {
     });
   }
   /**
-   * Enqueues frame analysis and replies with normalized iris masks, optional debug faces, or error info.
-   * Guarantees the promise chain continues even if an individual frame fails to decode.
+   * Delegates incoming frame analysis requests to AnalysisPriorityQueue for video-first scheduling.
+   * Keeps the response callback open until inference completes or is superseded.
    */
   handleAnalyzeMessage(message, sendResponse) {
-    const task = this.queue.then(() => this.analyzeFrame(message));
-    this.queue = task.catch(() => {
-    });
-    (async () => {
-      try {
-        const result = await task;
-        sendResponse({ ok: true, ...result });
-      } catch (error) {
-        await this.reportStatus({
-          activeBackend: this.engine.activeBackend,
-          inferenceMs: 0,
-          lastError: error?.message ?? "Analyse mislukt"
-        }, true);
-        sendResponse({ ok: false, error: error?.message ?? "Analyse mislukt" });
-      }
-    })();
+    this.priorityQueue.enqueue(message, sendResponse);
   }
   /**
    * Decodes one frame, detects faces (reusing cached video gender when fastVideoTracking is active), and extracts masks.

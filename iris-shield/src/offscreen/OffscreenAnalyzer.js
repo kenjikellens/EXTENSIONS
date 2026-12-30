@@ -8,6 +8,7 @@ import { ImageFrameDecoder } from './ImageFrameDecoder.js';
 import { VideoGenderTracker } from './VideoGenderTracker.js';
 import { EyeLightingSampler } from './EyeLightingSampler.js';
 import { EyeVisibility } from '../content/EyeVisibility.js';
+import { AnalysisPriorityQueue } from './AnalysisPriorityQueue.js';
 
 /**
  * Handles offscreen inference requests using MediaPipe FaceLandmarker v2 with Human gender and fallback.
@@ -32,8 +33,15 @@ export class OffscreenAnalyzer {
     this.lightingSampler = lightingSampler;
     this.eyeVisibility = eyeVisibility;
     this.mediaPipeUnavailable = false;
-    this.queue = Promise.resolve();
     this.lastStatusReportAt = 0;
+    this.priorityQueue = new AnalysisPriorityQueue(
+      (message) => this.analyzeFrame(message),
+      (error) => this.reportStatus({
+        activeBackend: this.engine.activeBackend,
+        inferenceMs: 0,
+        lastError: error?.message ?? 'Analyse mislukt',
+      }, true),
+    );
   }
 
   /**
@@ -55,26 +63,11 @@ export class OffscreenAnalyzer {
   }
 
   /**
-   * Enqueues frame analysis and replies with normalized iris masks, optional debug faces, or error info.
-   * Guarantees the promise chain continues even if an individual frame fails to decode.
+   * Delegates incoming frame analysis requests to AnalysisPriorityQueue for video-first scheduling.
+   * Keeps the response callback open until inference completes or is superseded.
    */
   handleAnalyzeMessage(message, sendResponse) {
-    const task = this.queue.then(() => this.analyzeFrame(message));
-    this.queue = task.catch(() => {});
-
-    (async () => {
-      try {
-        const result = await task;
-        sendResponse({ ok: true, ...result });
-      } catch (error) {
-        await this.reportStatus({
-          activeBackend: this.engine.activeBackend,
-          inferenceMs: 0,
-          lastError: error?.message ?? 'Analyse mislukt',
-        }, true);
-        sendResponse({ ok: false, error: error?.message ?? 'Analyse mislukt' });
-      }
-    })();
+    this.priorityQueue.enqueue(message, sendResponse);
   }
 
   /**

@@ -38,6 +38,7 @@ export class MediaPipeLandmarkerEngine {
     this.currentConfidence = 0.25;
     this.lastVideoTimestampMs = 0;
     this.activeVideoMediaId = null;
+    this.lastVideoFrameAt = 0;
   }
 
   /**
@@ -135,10 +136,12 @@ export class MediaPipeLandmarkerEngine {
   async detectFaces(canvas, { backend = 'auto', faceDetectorConfidence = 0.25, mediaId = '' } = {}) {
     let useVideoMode = false;
     if (mediaId) {
-      if (!this.activeVideoMediaId) {
+      const now = performance.now();
+      if (!this.activeVideoMediaId || (this.activeVideoMediaId !== mediaId && now - this.lastVideoFrameAt > 1200)) {
         this.activeVideoMediaId = mediaId;
       }
       useVideoMode = this.activeVideoMediaId === mediaId;
+      if (useVideoMode) this.lastVideoFrameAt = now;
     }
 
     if (useVideoMode) {

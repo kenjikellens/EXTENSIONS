@@ -101,6 +101,11 @@ select { width: 100%; background: white; border: 1px solid #dcd7df; border-radiu
 #iris .toggle-row { grid-column: 1/-1 }
 .panel.card:not(#iris) > * + *, .debug-layers > * + * { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 20px }
 .toggle-row { cursor: pointer }
+.dot-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; vertical-align: middle }
+.dot-swatch-box { background: #10b981; border-radius: 2px }
+.dot-swatch-mesh { background: #eab308 }
+.dot-swatch-eyes { background: #0ea5e9 }
+.dot-swatch-irises { background: #f43f5e }
 #engine-status-text { color: var(--accent) }
 @media (max-height: 850px) {
   :root { --gap: 14px }
@@ -119,7 +124,7 @@ select { width: 100%; background: white; border: 1px solid #dcd7df; border-radiu
 @media (max-width: 980px) {
   aside { position: static; width: auto; flex-direction: row; align-items: center; padding: 12px 20px; gap: 18px; flex-wrap: wrap; border-bottom: 1px solid var(--line) }
   .brand { padding: 0; font-size: 18px }
-  nav { display: flex; gap: 6px; padding: 0; flex: 1 1 100%; order: 3; overflow-x: auto }
+  nav { display: flex; gap: 6px; padding: 0; flex: 1 1 100%; order: 3; overflow-x: auto; scrollbar-width: thin }
   nav a { padding: 9px; gap: 6px; white-space: nowrap; margin: 0; font-size: 13px }
   nav h2, footer small { display: none }
   footer { margin-left: auto; border: none; padding: 0 }
@@ -137,8 +142,8 @@ select { width: 100%; background: white; border: 1px solid #dcd7df; border-radiu
   :root { --gap: 12px }
   #paint, #iris { grid-template-columns: 1fr }
   #preview { position: sticky; top: 0; z-index: 1; background: #f8f7f9; padding: 6px 0 }
-  figure { aspect-ratio: 1; width: 100%; max-height: 36vh }
-  canvas { height: 100%; object-fit: cover }
+  figure { aspect-ratio: 1; width: 100% }
+  #preview .pair { max-width: 77vh; margin-inline: auto }
   header { flex-wrap: wrap; gap: 10px; padding-block: 12px; margin-bottom: 10px }
   h1 { font-size: 23px }
   .status { order: 3; flex-basis: 100%; font-size: 12px }
@@ -152,6 +157,10 @@ select { width: 100%; background: white; border: 1px solid #dcd7df; border-radiu
   .card { padding-inline: 14px }
   aside { gap: 10px; padding: 10px 12px }
   .picker { padding: 5px }
+}
+@media (max-width: 760px) and (max-height: 540px) {
+  #preview { position: static }
+  #preview .pair { max-width: 100% }
 }
 @media (forced-colors: active) {
   input[type=checkbox], input[type=range] { appearance: auto }

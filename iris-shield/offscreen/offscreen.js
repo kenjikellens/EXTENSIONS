@@ -52795,23 +52795,6 @@ var MediaPipeFaceConverter = class _MediaPipeFaceConverter {
 // src/offscreen/MediaPipeLandmarkerEngine.js
 var MediaPipeLandmarkerEngine = class _MediaPipeLandmarkerEngine {
   static MAX_FACES = 12;
-  static hasFilteredWasmLogs = false;
-  /**
-   * Routes benign MediaPipe C++ stderr lines prefixed with INFO: or WARNING: away from console.error.
-   * Prevents Chrome's extension manager from flagging normal WASM startup status lines as errors.
-   */
-  static installWasmLogFilter() {
-    if (_MediaPipeLandmarkerEngine.hasFilteredWasmLogs || typeof console === "undefined") return;
-    _MediaPipeLandmarkerEngine.hasFilteredWasmLogs = true;
-    const originalError = console.error.bind(console);
-    console.error = (...args) => {
-      const first = typeof args[0] === "string" ? args[0] : "";
-      if (first.startsWith("INFO:") || first.startsWith("WARNING:")) {
-        return;
-      }
-      originalError(...args);
-    };
-  }
   /**
    * Initializes local asset paths and lazy singleton FaceLandmarker instances for image and video modes.
    * Defers WASM/GPU allocation until the first frame inference request arrives.
@@ -52873,7 +52856,6 @@ var MediaPipeLandmarkerEngine = class _MediaPipeLandmarkerEngine {
    * Avoids CDN lookups completely to satisfy Manifest V3 CSP and offline execution.
    */
   async createLandmarker(delegate, minConfidence2, runningMode = "IMAGE") {
-    _MediaPipeLandmarkerEngine.installWasmLogFilter();
     const fileset = {
       wasmLoaderPath: `${this.baseUrl}vision_wasm_internal.js`,
       wasmBinaryPath: `${this.baseUrl}vision_wasm_internal.wasm`
@@ -53164,6 +53146,8 @@ var EyeLightingSampler = class _EyeLightingSampler {
       let valid = 0;
       let lumaSum = 0;
       const flankSamples = [];
+      const cos = Math.cos(angle), sin = Math.sin(angle);
+      const polygon = mask2.eyelidPolygon;
       const count2 = data.length / 4;
       for (let idx = 0; idx < count2; idx++) {
         const p8 = idx * 4;
@@ -53182,8 +53166,15 @@ var EyeLightingSampler = class _EyeLightingSampler {
         const row = Math.floor(idx / w10);
         const isScleraFlank = (col < 8 || col >= 24) && row >= 5 && row < 11;
         if (isScleraFlank) {
+          if (polygon?.length >= 3) {
+            const dx2 = (col + 0.5 - w10 / 2) * rxPx / 8;
+            const dy2 = (row + 0.5 - h8 / 2) * ryPx / 8;
+            const x8 = mask2.cx + (dx2 * cos - dy2 * sin) / frameWidth;
+            const y10 = mask2.cy + (dx2 * sin + dy2 * cos) / frameHeight;
+            if (!_EyeLightingSampler.insideLids(polygon, x8, y10)) continue;
+          }
           const chroma = (Math.max(r16, g8, b8) - Math.min(r16, g8, b8)) / 255;
-          const whiteness = luma - chroma * 0.85;
+          const whiteness = luma - chroma * 0.24;
           flankSamples.push({ whiteness, r: r16, g: g8, b: b8 });
         }
       }
@@ -53197,13 +53188,22 @@ var EyeLightingSampler = class _EyeLightingSampler {
         Math.round(topFlanks.reduce((s10, c8) => s10 + c8.b, 0) / topFlanks.length)
       ] : [..._EyeLightingSampler.DEFAULT_SCLERA];
       const brightest = Math.max(...sampledRgb);
-      const tint = Math.min(1, 16 / Math.max(1, brightest - Math.min(...sampledRgb)));
-      const scleraRgb = sampledRgb.map((channel) => Math.round(brightest + (channel - brightest) * tint));
+      const confidence = Math.min(1, flankSamples.length / 12);
+      const tint = Math.min(1, 0.56 * brightest / Math.max(1, brightest - Math.min(...sampledRgb)));
+      const scleraRgb = sampledRgb.map((channel) => Math.round(brightest + (channel - brightest) * tint * confidence));
       const glint = Math.min(rxPx, ryPx) >= 5 && valid === count2 ? _EyeLightingSampler.findGlint(luminance) : null;
       return { ambientLight, scleraRgb, glint };
     } catch {
       return fallback;
     }
+  }
+  static insideLids(points, x8, y10) {
+    let inside = false;
+    for (let i10 = 0, j10 = points.length - 1; i10 < points.length; j10 = i10++) {
+      const [ax2, ay2] = points[i10], [bx2, by2] = points[j10];
+      if (ay2 > y10 !== by2 > y10 && x8 < ax2 + (bx2 - ax2) * (y10 - ay2) / (by2 - ay2)) inside = !inside;
+    }
+    return inside;
   }
   // Prefer a compact bright peak surrounded by darker iris in all four directions.
   // A broad bright edge (sclera or skin) should not move the reflection.

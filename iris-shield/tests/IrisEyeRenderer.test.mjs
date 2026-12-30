@@ -162,7 +162,7 @@ test('IrisEyeRenderer draws soft black contact-lens gradient and corneal highlig
       { x: 0, y: 0, width: 400, height: 300 },
       { irisStyle: 'sclera' },
     );
-    assert.ok(scleraCtx.gradients.flat().some((stop) => stop.color.includes('215, 205, 195')));
+    assert.ok(scleraCtx.gradients.flat().some((stop) => stop.color.includes('247, 238, 228')));
 
     const heartCtx = createMockCanvasContext();
     IrisEyeRenderer.drawIrisMasks(
@@ -172,7 +172,7 @@ test('IrisEyeRenderer draws soft black contact-lens gradient and corneal highlig
       { irisStyle: 'black-heart', irisHeartColor: '#ff3366' },
     );
     assert.equal(heartCtx.getBezierCurveCount(), 2);
-    assert.ok(heartCtx.fills.includes('#ff3366'));
+    assert.ok(heartCtx.fills.includes('rgb(255, 62, 106)'));
   } finally {
     IrisEyeRenderer.scratchCanvas = null;
     IrisEyeRenderer.scratchContext = null;
@@ -215,4 +215,56 @@ test('reflection survives messaging and moves gradually between buffered samples
   smoother.update([a], 100);
   const x = smoother.update([b], 150)[0].glint.x;
   assert.ok(x > -0.4 && x < 0);
+});
+
+test('white lens only fades outside the iris, even in dim light', () => {
+  const ctx = createMockCanvasContext();
+  IrisEyeRenderer.drawScleraLensBase(ctx, 48, 40, 0.8, [90, 85, 80]);
+  const stops = ctx.gradients[0];
+  assert.equal(stops.at(-2).offset, 40 / 48);
+  assert.ok(stops.slice(0, -1).every(stop => stop.color.startsWith('rgb(')));
+  assert.equal(stops.at(-1).color, 'rgba(177, 172, 166, 0)');
+});
+
+test('white lenses follow the illumination of exposed eye white, excluding skin beyond the lids', async () => {
+  const { EyeLightingSampler } = await import('../src/offscreen/EyeLightingSampler.js');
+  const sampler = new EyeLightingSampler();
+  const data = new Uint8ClampedArray(32 * 16 * 4);
+  sampler.context = {
+    clearRect() {}, save() {}, restore() {}, translate() {}, scale() {}, rotate() {}, drawImage() {},
+    getImageData: () => ({ data }),
+  };
+  const mask = { cx: 0.5, cy: 0.5, rx: 0.25, ry: 0.25,
+    eyelidPolygon: [[0.1, 0.3], [0.9, 0.3], [0.9, 0.7], [0.1, 0.7]] };
+  for (const rgb of [[240, 182, 110], [160, 194, 235], [220, 220, 220]]) {
+    for (let i = 0; i < 512; i++) {
+      const col = i % 32;
+      data.set([...(col < 3 || col > 28 ? [255, 255, 255] : rgb), 255], i * 4);
+    }
+    const sample = sampler.sampleEyeAppearance({}, mask, 160, 160);
+    assert.deepEqual(sample.scleraRgb, rgb);
+    const ctx = createMockCanvasContext();
+    IrisEyeRenderer.drawScleraLensBase(ctx, 48, 40, 0.8, sample.scleraRgb, sample.ambientLight);
+    const [red, , blue] = ctx.gradients[0][1].color.match(/[0-9]+/g).map(Number);
+    assert.equal(Math.sign(red - blue), Math.sign(rgb[0] - rgb[2]));
+    assert.ok(Math.abs(red - blue) >= Math.abs(rgb[0] - rgb[2]) * 0.7);
+  }
+});
+
+test('dark lenses and custom heart pigments respond to brightness and local colour', () => {
+  function sample(light, rgb, style = 'black-heart') {
+    const ctx = createMockCanvasContext();
+    IrisEyeRenderer.drawSingleContactIris(ctx, 40, 40, 30, 30, 0, 0.35, light, style, '#ba4070', rgb);
+    const channels = value => value.match(/[0-9]+/g).map(Number);
+    return { pupil: channels(ctx.gradients[0][0].color), heart: style === 'black-heart' && channels(ctx.fills[1]) };
+  }
+  const dim = sample(0.2, [70, 70, 70]);
+  const bright = sample(0.95, [255, 255, 255]);
+  const warm = sample(0.95, [255, 198, 120]);
+  const cool = sample(0.95, [140, 200, 255]);
+  assert.deepEqual(bright.pupil, sample(0.95, [255, 255, 255], 'black').pupil);
+  assert.ok(dim.pupil[0] < 6 && bright.pupil[0] >= 25 && bright.pupil[0] <= 40);
+  assert.ok(bright.heart[1] > dim.heart[1]);
+  assert.ok(warm.pupil[0] > warm.pupil[2] && warm.heart[2] < bright.heart[2]);
+  assert.ok(cool.pupil[2] > cool.pupil[0] && cool.heart[0] < bright.heart[0]);
 });

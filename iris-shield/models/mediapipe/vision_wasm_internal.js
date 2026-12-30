@@ -10,6 +10,12 @@ var ModuleFactory = (() => {
   var _scriptName = globalThis.document?.currentScript?.src;
   return async function(moduleArg = {}) {
     var Module = moduleArg;
+    Module["printErr"] ??= function logMediaPipeLine(line) {
+  const message = String(line).trimStart();
+  if (/^(?:INFO:|I\d{4}\s)/.test(message)) console.debug(line);
+  else if (/^(?:WARNING:|W\d{4}\s)/.test(message)) console.warn(line);
+  else console.error(line);
+};
 // include: shell.js
 // include: minimum_runtime_check.js
 // end include: minimum_runtime_check.js

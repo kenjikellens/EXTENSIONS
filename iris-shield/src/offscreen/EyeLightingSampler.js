@@ -70,6 +70,8 @@ export class EyeLightingSampler {
       let valid = 0;
       let lumaSum = 0;
       const flankSamples = [];
+      const cos = Math.cos(angle), sin = Math.sin(angle);
+      const polygon = mask.eyelidPolygon;
       const count = data.length / 4;
 
       for (let idx = 0; idx < count; idx++) {
@@ -90,8 +92,16 @@ export class EyeLightingSampler {
         const row = Math.floor(idx / w);
         const isScleraFlank = (col < 8 || col >= 24) && row >= 5 && row < 11;
         if (isScleraFlank) {
+          // Reject skin at the corners using the same transform as the sample canvas.
+          if (polygon?.length >= 3) {
+            const dx = (col + 0.5 - w / 2) * rxPx / 8;
+            const dy = (row + 0.5 - h / 2) * ryPx / 8;
+            const x = mask.cx + (dx * cos - dy * sin) / frameWidth;
+            const y = mask.cy + (dx * sin + dy * cos) / frameHeight;
+            if (!EyeLightingSampler.insideLids(polygon, x, y)) continue;
+          }
           const chroma = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
-          const whiteness = luma - chroma * 0.85;
+          const whiteness = luma - chroma * 0.24;
           flankSamples.push({ whiteness, r, g, b });
         }
       }
@@ -108,11 +118,13 @@ export class EyeLightingSampler {
           ]
         : [...EyeLightingSampler.DEFAULT_SCLERA];
 
-      // Warm light may include skin at the eye corners. Limit its chroma while
-      // keeping enough local colour and brightness to avoid a stark white disc.
+      // Preserve light colour, including yellow/orange casts. With very
+      // little visible eye white, reduce the influence of individual pixels.
       const brightest = Math.max(...sampledRgb);
-      const tint = Math.min(1, 16 / Math.max(1, brightest - Math.min(...sampledRgb)));
-      const scleraRgb = sampledRgb.map(channel => Math.round(brightest + (channel - brightest) * tint));
+      const confidence = Math.min(1, flankSamples.length / 12);
+      const tint = Math.min(1, 0.56 * brightest / Math.max(1, brightest - Math.min(...sampledRgb)));
+      const scleraRgb = sampledRgb.map(channel =>
+        Math.round(brightest + (channel - brightest) * tint * confidence));
       const glint = Math.min(rxPx, ryPx) >= 5 && valid === count
         ? EyeLightingSampler.findGlint(luminance)
         : null;
@@ -120,6 +132,15 @@ export class EyeLightingSampler {
     } catch {
       return fallback;
     }
+  }
+
+  static insideLids(points, x, y) {
+    let inside = false;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const [ax, ay] = points[i], [bx, by] = points[j];
+      if ((ay > y) !== (by > y) && x < ax + (bx - ax) * (y - ay) / (by - ay)) inside = !inside;
+    }
+    return inside;
   }
 
   // Prefer a compact bright peak surrounded by darker iris in all four directions.

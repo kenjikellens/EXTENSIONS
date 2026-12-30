@@ -2109,7 +2109,7 @@
       const fadeRatio = Math.min(0.85, Math.max(0, Number(config.borderFade) || 0));
       const outerR = Math.max(mapped.rx, mapped.ry);
       const drawR = outerR * (1 + fadeRatio * 0.28);
-      const featherPx = Math.max(0.7, outerR * (0.06 + fadeRatio * 0.075));
+      const featherPx = config.irisStyle === "sclera" ? Math.min(1.25, outerR * (0.018 + fadeRatio * 0.035)) : Math.max(0.7, outerR * (0.06 + fadeRatio * 0.075));
       const pad = Math.ceil(drawR * 1.15 + featherPx * 2 + 2);
       const boxX = Math.floor(mapped.cx - pad);
       const boxY = Math.floor(mapped.cy - pad);
@@ -2218,43 +2218,51 @@
       }
       ctx.scale(rx / outerR, ry / outerR);
       if (irisStyle === "sclera") {
-        _IrisEyeRenderer.drawScleraLensBase(ctx, drawR, outerR, fadeRatio, scleraRgb);
+        _IrisEyeRenderer.drawScleraLensBase(ctx, drawR, outerR, fadeRatio, scleraRgb, light);
       } else {
-        _IrisEyeRenderer.drawDarkLensBase(ctx, drawR, outerR, fadeRatio, light);
+        const lighting = _IrisEyeRenderer.darkLensLighting(light, scleraRgb);
+        _IrisEyeRenderer.drawDarkLensBase(ctx, drawR, outerR, fadeRatio, light, lighting);
         if (outerR > 9 && typeof document !== "undefined" && typeof ctx.drawImage === "function") {
           _IrisEyeRenderer.drawFibers(ctx, outerR, light);
         }
         if (irisStyle === "black-heart" && outerR >= 3.2) {
-          _IrisEyeRenderer.drawHeartOverlay(ctx, outerR, irisHeartColor, light);
+          _IrisEyeRenderer.drawHeartOverlay(ctx, outerR, irisHeartColor, light, lighting);
         }
       }
       if (outerR >= 3) {
-        _IrisEyeRenderer.drawUpperLidShadow(ctx, drawR, light, irisStyle === "sclera" ? 0.19 : 0.4, lidHeight);
+        _IrisEyeRenderer.drawUpperLidShadow(ctx, drawR, light, irisStyle === "sclera" ? 0.085 : 0.4, lidHeight);
       }
       if (outerR >= 3.5) {
         _IrisEyeRenderer.drawCornealHighlights(ctx, outerR, light, glint);
       }
       ctx.restore();
     }
-    /**
-     * Paints the dark obsidian contact-lens gradient with subtle concentric pupil depth and outward border fade.
-     * Shared by both standard black and black-heart contact-lens styles.
-     */
-    static drawDarkLensBase(ctx, drawR, outerR, fadeRatio, light) {
-      const lift = Math.round(light * 8);
-      const pupilColor = `rgb(${1 + lift}, ${1 + lift}, ${2 + lift})`;
-      const body = Math.round(11 + light * 28);
-      const rim = 4 + lift;
+    // The pupil itself darkens the local average. Include the exposed eye
+    // white and ease into the charcoal range only under stronger illumination.
+    static darkLensLighting(light, rgb = [228, 224, 220]) {
+      const peak = Math.max(...rgb, 1);
+      const exposure = light * 0.6 + peak / 255 * 0.4;
+      const t = Math.max(0, Math.min(1, (exposure - 0.54) / 0.4));
+      const bright = t * t * (3 - 2 * t);
+      const tint = rgb.map((channel) => 1 - 0.48 * (peak - channel) / peak);
+      return { bright, tint };
+    }
+    static drawDarkLensBase(ctx, drawR, outerR, fadeRatio, light, { bright, tint }) {
+      const tone = (level) => tint.map((gain) => Math.round(level * gain)).join(", ");
+      const lift = light * 8 + bright * 23;
+      const pupilColor = `rgb(${tone(1 + lift)})`;
+      const body = 11 + light * 28 + bright * 15;
+      const rim = tone(4 + lift);
       const ring = outerR / drawR;
       const pupil = 0.49 - 0.17 * light;
       const irisGradient = ctx.createRadialGradient(0, 0, 0, 0, 0, drawR);
       irisGradient.addColorStop(0, pupilColor);
       irisGradient.addColorStop(pupil * ring, pupilColor);
-      irisGradient.addColorStop((pupil + 0.09) * ring, `rgb(${body - 3}, ${body - 2}, ${body})`);
-      irisGradient.addColorStop(0.74 * ring, `rgb(${body}, ${body + 1}, ${body + 4})`);
-      irisGradient.addColorStop(0.93 * ring, `rgb(${rim}, ${rim + 1}, ${rim + 3})`);
+      irisGradient.addColorStop((pupil + 0.09) * ring, `rgb(${tone(body - 2)})`);
+      irisGradient.addColorStop(0.74 * ring, `rgb(${tone(body + 1)})`);
+      irisGradient.addColorStop(ring, `rgb(${rim})`);
       if (fadeRatio > 0.02) {
-        irisGradient.addColorStop(1, `rgba(${rim}, ${rim + 1}, ${rim + 3}, 0)`);
+        irisGradient.addColorStop(1, `rgba(${rim}, 0)`);
       }
       ctx.fillStyle = irisGradient;
       ctx.beginPath();
@@ -2308,15 +2316,19 @@
      * Paints a blank sclera-white lens tinted to match the eye's sampled surrounding sclera RGB color.
      * Blends smoothly outward into surrounding sclera pixels using borderFade.
      */
-    static drawScleraLensBase(ctx, drawR, outerR, fadeRatio, scleraRgb) {
+    static drawScleraLensBase(ctx, drawR, outerR, fadeRatio, scleraRgb, light = 0.65) {
       const [r = 228, g = 224, b = 220] = Array.isArray(scleraRgb) ? scleraRgb : [228, 224, 220];
-      const centerColor = `rgb(${Math.min(255, r + 4)}, ${Math.min(255, g + 4)}, ${Math.min(255, b + 4)})`;
-      const bodyColor = `rgb(${r}, ${g}, ${b})`;
-      const rim = [r, g, b].map((channel) => Math.round(channel * 0.86)).join(", ");
-      const grad = ctx.createRadialGradient(-outerR * 0.14, outerR * 0.14, 0, 0, 0, drawR);
-      grad.addColorStop(0, centerColor);
-      grad.addColorStop(0.45 * outerR / drawR, bodyColor);
-      grad.addColorStop(0.92 * outerR / drawR, `rgb(${rim})`);
+      const peak = Math.max(r, g, b);
+      const exposure = Math.min(1, light / 0.55);
+      const level = Math.min(252, 92 + peak * 0.48 + 52 * exposure);
+      const tint = Math.min(1.12, level * 0.82 / Math.max(peak, 1));
+      const white = [r, g, b].map((channel) => Math.round(level - (peak - channel) * tint));
+      const center = white.map((channel) => Math.min(255, channel + 5)).join(", ");
+      const rim = white.map((channel) => channel - 10).join(", ");
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, drawR);
+      grad.addColorStop(0, `rgb(${center})`);
+      grad.addColorStop(0.65 * outerR / drawR, `rgb(${white.join(", ")})`);
+      grad.addColorStop(outerR / drawR, `rgb(${rim})`);
       if (fadeRatio > 0.02) grad.addColorStop(1, `rgba(${rim}, 0)`);
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -2327,13 +2339,18 @@
      * Draws a soft-edged colored heart symbol centered inside a dark contact lens.
      * Scales proportionally to iris radius and tempers opacity subtly in dim rooms so it looks natural under gloss.
      */
-    static drawHeartOverlay(ctx, outerR, hexColor, ambientLight) {
+    static drawHeartOverlay(ctx, outerR, hexColor, ambientLight, { bright, tint }) {
       const s = outerR * 0.52;
       const alpha = Math.min(0.95, 0.72 + ambientLight * 0.25);
       ctx.save();
       ctx.translate(0, s * 0.06);
       ctx.globalAlpha *= alpha;
-      ctx.fillStyle = /^#[0-9a-f]{6}$/i.test(hexColor) ? hexColor : "#ff4d8d";
+      const color = /^#[0-9a-f]{6}$/i.test(hexColor) ? hexColor : "#ff4d8d";
+      const channels = tint.map((gain, i) => {
+        const value = parseInt(color.slice(1 + 2 * i, 3 + 2 * i), 16);
+        return Math.round((value + (255 - value) * bright * 0.13) * gain);
+      });
+      ctx.fillStyle = `rgb(${channels.join(", ")})`;
       ctx.beginPath();
       ctx.moveTo(0, s * 0.78);
       ctx.bezierCurveTo(-s * 1.15, s * 0.05, -s * 0.95, -s * 0.88, 0, -s * 0.26);

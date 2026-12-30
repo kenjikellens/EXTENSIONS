@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
+import { configureMediaPipeLogging } from './MediaPipeLogging.js';
 import { IconGenerator } from './IconGenerator.js';
 
 /**
@@ -168,12 +169,13 @@ export class ExtensionBuilder {
     const mediapipeSource = path.join(this.projectRoot, 'node_modules/@mediapipe/tasks-vision/wasm');
     const mediapipeTarget = path.join(targetModelsDir, 'mediapipe');
     await fs.mkdir(mediapipeTarget, { recursive: true });
+    const loader = await fs.readFile(path.join(mediapipeSource, 'vision_wasm_internal.js'), 'utf8');
 
     await Promise.all([
       ...ExtensionBuilder.REQUIRED_MODELS.map((filename) =>
         fs.copyFile(path.join(sourceModelsDir, filename), path.join(targetModelsDir, filename)),
       ),
-      fs.copyFile(path.join(mediapipeSource, 'vision_wasm_internal.js'), path.join(mediapipeTarget, 'vision_wasm_internal.js')),
+      fs.writeFile(path.join(mediapipeTarget, 'vision_wasm_internal.js'), configureMediaPipeLogging(loader)),
       fs.copyFile(path.join(mediapipeSource, 'vision_wasm_internal.wasm'), path.join(mediapipeTarget, 'vision_wasm_internal.wasm')),
     ]);
   }

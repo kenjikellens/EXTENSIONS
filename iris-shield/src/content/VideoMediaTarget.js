@@ -11,6 +11,7 @@ import { ExternalVideoOverlayDetector } from './ExternalVideoOverlayDetector.js'
  */
 export class VideoMediaTarget extends MediaTarget {
   static nextMediaId = 0;
+  static ANALYSIS_TIMEOUT_MS = 8000;
 
   /**
    * Initializes video tracking state, smoother, motion predictor, ImageBitmap buffer, and audio delay.
@@ -41,6 +42,7 @@ export class VideoMediaTarget extends MediaTarget {
 
     this.boundReset = () => {
       this.generation++;
+      this.lastInferenceAt = -Infinity;
       this.lastMediaTime = -1;
       this.lastPresentedFrames = 0;
       this.smoother.reset();
@@ -50,19 +52,26 @@ export class VideoMediaTarget extends MediaTarget {
       this.useLiveVideo();
       this.applyAnalysisResult([], 0, [], []);
     };
+    this.boundStop = () => {
+      this.stopLoop();
+      this.boundReset();
+    };
+    this.boundNewSource = () => {
+      this.boundStop();
+      // A player may reuse the same element for ads and the next video.
+      if (this.isProtected) {
+        this.isProtected = false;
+        this.captureCanvas.width = 0;
+      }
+    };
     this.boundTriggerSingle = () => {
       this.boundReset();
-      const settings = this.callbacks.getSettings();
-      if (this.isLoopRunning && settings.videoBufferSync) {
-        this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
-      }
       this.requestSingleSample();
       this.ensureLoopRunning();
     };
     this.boundOnPlay = () => this.ensureLoopRunning();
     this.boundOnPauseOrEnd = () => {
-      this.stopLoop();
-      this.boundReset();
+      this.boundStop();
       this.requestSingleSample();
     };
   }
@@ -77,7 +86,10 @@ export class VideoMediaTarget extends MediaTarget {
     this.element.addEventListener('pause', this.boundOnPauseOrEnd);
     this.element.addEventListener('ended', this.boundOnPauseOrEnd);
     this.element.addEventListener('seeking', this.boundReset);
-    this.element.addEventListener('emptied', this.boundReset);
+    this.element.addEventListener('emptied', this.boundNewSource);
+    this.element.addEventListener('loadstart', this.boundNewSource);
+    this.element.addEventListener('error', this.boundStop);
+    this.element.addEventListener('waiting', this.boundStop);
     this.element.addEventListener('seeked', this.boundTriggerSingle);
     this.element.addEventListener('loadeddata', this.boundTriggerSingle);
     this.element.addEventListener('loadedmetadata', this.boundTriggerSingle);
@@ -93,11 +105,12 @@ export class VideoMediaTarget extends MediaTarget {
    * Flushes buffered frames and bypasses audio delay when buffer sync is turned off.
    */
   refreshForSettingsChange() {
+    this.videoBuffer.lastPainted = null;
     const settings = this.callbacks.getSettings();
     if (!settings.videoBufferSync) {
       this.videoBuffer.flush();
       this.useLiveVideo();
-    } else if (!this.element.paused && this.isVisible) {
+    } else if (this.isBufferRenderingActive) {
       this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
     }
     this.callbacks.onMasksUpdated(false);
@@ -117,7 +130,10 @@ export class VideoMediaTarget extends MediaTarget {
     this.element.removeEventListener('pause', this.boundOnPauseOrEnd);
     this.element.removeEventListener('ended', this.boundOnPauseOrEnd);
     this.element.removeEventListener('seeking', this.boundReset);
-    this.element.removeEventListener('emptied', this.boundReset);
+    this.element.removeEventListener('emptied', this.boundNewSource);
+    this.element.removeEventListener('loadstart', this.boundNewSource);
+    this.element.removeEventListener('error', this.boundStop);
+    this.element.removeEventListener('waiting', this.boundStop);
     this.element.removeEventListener('seeked', this.boundTriggerSingle);
     this.element.removeEventListener('loadeddata', this.boundTriggerSingle);
     this.element.removeEventListener('loadedmetadata', this.boundTriggerSingle);
@@ -291,17 +307,14 @@ export class VideoMediaTarget extends MediaTarget {
 
     this.isLoopRunning = true;
     this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
-    const settings = this.callbacks.getSettings();
-    if (
-      settings.videoBufferSync
-      && !this.activeExternalOverlay
-      && !this.element.matches(':fullscreen')
-      && document.pictureInPictureElement !== this.element
-    ) {
-      this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
-    }
     this.scheduleNextTick();
     this.scheduleDisplayTick();
+  }
+
+  canBuffer(settings) {
+    return settings.videoBufferSync && !this.activeExternalOverlay && !this.isProtected
+      && !this.element.seeking && !this.element.matches(':fullscreen')
+      && document.pictureInPictureElement !== this.element;
   }
 
   /**
@@ -352,10 +365,7 @@ export class VideoMediaTarget extends MediaTarget {
       const capturedAt = performance.now();
       const settings = this.callbacks.getSettings();
       if (
-        settings.videoBufferSync
-        && !this.activeExternalOverlay
-        && !this.element.seeking
-        && !this.isProtected
+        this.canBuffer(settings)
         && this.element.readyState >= 2
         && this.hasAnalyzableSize()
       ) {
@@ -393,6 +403,7 @@ export class VideoMediaTarget extends MediaTarget {
     this.missingSince = null;
     this.displayDelay = 0;
     this.lastDisplayAt = 0;
+    if (this.videoBuffer.frames?.length || this.videoBuffer.capture) this.videoBuffer.flushFramesOnly();
     this.videoBuffer.hideCanvas();
     this.audioDelay.bypass();
     this.setBufferRenderingActive(false);
@@ -421,11 +432,7 @@ export class VideoMediaTarget extends MediaTarget {
 
       this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
       const settings = this.callbacks.getSettings();
-      const canUseBuffer = settings.videoBufferSync
-        && !this.activeExternalOverlay
-        && !this.isProtected
-        && !this.element.matches(':fullscreen')
-        && document.pictureInPictureElement !== this.element;
+      const canUseBuffer = this.canBuffer(settings);
 
       let rendered = false;
       if (canUseBuffer) {
@@ -457,12 +464,7 @@ export class VideoMediaTarget extends MediaTarget {
         if (!this.isBufferRenderingActive) this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
         this.setBufferRenderingActive(true);
       } else {
-        if (this.activeExternalOverlay) {
-          this.missingSince = null;
-          this.videoBuffer.flushFramesOnly?.();
-          this.audioDelay.bypass();
-          this.setBufferRenderingActive(false);
-        } else if (canUseBuffer) {
+        if (canUseBuffer) {
           this.videoBuffer.hideCanvas();
           this.missingSince ??= now;
           if (now - this.missingSince > 900) this.audioDelay.bypass();
@@ -504,13 +506,19 @@ export class VideoMediaTarget extends MediaTarget {
     const generation = this.generation;
     this.isAnalyzing = true;
     this.lastInferenceAt = capturedAt;
+    let timer;
     try {
-      const dataUrl = this.captureElementAsDataUrl();
-      if (!dataUrl || this.isDisposed) return;
-      const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await this.callbacks.analyzeFrame(dataUrl, {
+      const dataUrl = await this.captureElementAsDataUrl(true);
+      if (!dataUrl || this.isDisposed || generation !== this.generation) return;
+      // A stalled extension message must not lock this player indefinitely.
+      const analysis = this.callbacks.analyzeFrame(dataUrl, {
         mediaId: this.mediaId,
         maxInferenceDimension: this.getMaxInferenceDimension(),
       });
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Video analysis timeout')), VideoMediaTarget.ANALYSIS_TIMEOUT_MS);
+      });
+      const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await Promise.race([analysis, timeout]);
       if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
         if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
         const nowDone = performance.now();
@@ -522,12 +530,13 @@ export class VideoMediaTarget extends MediaTarget {
         this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces, smoothedWhiskers);
       }
     } catch (error) {
-      if (error?.name === 'SecurityError') {
-        this.markProtectedStream();
-      }
+      if (this.isDisposed || generation !== this.generation) return;
+      if (error?.name === 'SecurityError') this.markProtectedStream();
+      else this.lastInferenceAt = performance.now() + 500;
     } finally {
+      clearTimeout(timer);
       this.isAnalyzing = false;
-      if (generation !== this.generation) this.requestSingleSample();
+      if (generation !== this.generation && this.element.paused) this.requestSingleSample();
     }
   }
 

@@ -246,3 +246,68 @@ test('AnalysisPriorityQueue runs queued video frames before image batches and co
   const supersededEntry = responses.find((r) => r.name === 'vid-old');
   assert.equal(supersededEntry?.superseded, true);
 });
+
+test('repeat refreshes reuse a frame until analysis changes and release consumed frames', () => {
+  const b = new SyncedVideoBuffer();
+  let draws = 0, closed = 0;
+  b.canvas = { style: {} };
+  b.context = { drawImage() { draws++; } };
+  b.drawMasksOnFrame = () => {};
+  b.frames = [100, 140].map(capturedAt => ({
+    capturedAt, width: 640, height: 360, handle: { close() { closed++; } },
+  }));
+  for (const now of [400, 408, 416]) assert.equal(b.renderDelayedFrame(now, 300), true);
+  assert.equal(draws, 1);
+  b.attachAnalysisResult(100, []);
+  b.renderDelayedFrame(425, 300);
+  assert.equal(draws, 2);
+  b.renderDelayedFrame(440, 300);
+  assert.equal(closed, 1);
+  assert.equal(b.renderDelayedFrame(630, 300), false);
+  assert.equal(b.isVisibleOnScreen, false);
+});
+
+test('waiting and error uncover video, playing restarts and a new source clears protection', t => {
+  globalThis.document = { createElement: () => ({ getContext: () => ({}) }), removeEventListener() {} };
+  t.after(() => { delete globalThis.document; });
+  const video = new EventTarget();
+  const target = new VideoMediaTarget(video, { onMasksUpdated() {}, getSettings: () => ({}) });
+  target.scheduleNextTick = target.scheduleDisplayTick = () => {};
+  target.start();
+  target.setVisible(true);
+  for (const type of ['waiting', 'error']) {
+    target.videoBuffer.canvas = { style: {}, remove() {} };
+    target.videoBuffer.isVisibleOnScreen = true;
+    video.dispatchEvent(new Event(type));
+    assert.equal(target.videoBuffer.isVisibleOnScreen, false);
+    assert.equal(target.isLoopRunning, false);
+    video.dispatchEvent(new Event('playing'));
+    assert.equal(target.isLoopRunning, true);
+  }
+  target.markProtectedStream();
+  video.dispatchEvent(new Event('playing'));
+  assert.equal(target.isLoopRunning, false);
+  video.dispatchEvent(new Event('loadstart'));
+  video.dispatchEvent(new Event('playing'));
+  assert.equal(target.isLoopRunning, true);
+  target.dispose();
+});
+
+test('a missing analysis response releases the next video sample', async t => {
+  const original = VideoMediaTarget.ANALYSIS_TIMEOUT_MS;
+  t.after(() => { VideoMediaTarget.ANALYSIS_TIMEOUT_MS = original; });
+  VideoMediaTarget.ANALYSIS_TIMEOUT_MS = 10;
+  let calls = 0;
+  const target = Object.assign(Object.create(VideoMediaTarget.prototype), {
+    isVisible: true, element: { readyState: 4 }, lastInferenceAt: -Infinity,
+    hasAnalyzableSize: () => true, captureElementAsDataUrl: () => 'sample',
+    callbacks: {
+      getSettings: () => ({}),
+      analyzeFrame: () => ++calls === 1 ? new Promise(() => {}) : { superseded: true },
+    },
+  });
+  await target.sampleCurrentFrameIfDue();
+  await target.sampleCurrentFrameIfDue(performance.now() + 1000);
+  assert.equal(calls, 2);
+  assert.equal(target.isAnalyzing, false);
+});

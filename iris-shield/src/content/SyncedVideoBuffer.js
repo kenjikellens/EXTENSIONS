@@ -14,7 +14,7 @@ export class SyncedVideoBuffer {
   static MAX_HISTORY_SAMPLES = 120;
   static MAX_INTERPOLATION_LINK = 0.22;
   static MAX_CARRY_FORWARD_MS = 180;
-  static MAX_FRAME_AGE_MS = 600;
+  static MAX_FRAME_AGE_MS = 180;
 
   /**
    * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
@@ -33,7 +33,7 @@ export class SyncedVideoBuffer {
   }
 
   /**
-   * Copies the current video frame via createImageBitmap bounded to renderDimension to prevent VRAM stalls.
+   * Copy into a separate surface so queued frames cannot pin video decoder surfaces.
    * Guards against overlapping async copies and closes evicted bitmaps immediately.
    */
   async pushCurrentFrame(capturedAt, renderDimension = 0) {
@@ -49,19 +49,17 @@ export class SyncedVideoBuffer {
       const targetW = Math.max(1, Math.round(vw * scale));
       const targetH = Math.max(1, Math.round(vh * scale));
       let frameHandle;
-      if (scale < 0.99) {
-        try {
-          frameHandle = await createImageBitmap(this.video, {
-            resizeWidth: targetW,
-            resizeHeight: targetH,
-            resizeQuality: 'medium',
-          });
-        } catch (error) {
-          if (this.capture !== token || error?.name === 'SecurityError') throw error;
-          frameHandle = await createImageBitmap(this.video);
+      if (typeof OffscreenCanvas !== 'undefined') {
+        if (this.surface?.width !== targetW || this.surface.height !== targetH) {
+          this.surface = new OffscreenCanvas(targetW, targetH);
+          this.surfaceContext = this.surface.getContext('2d', { alpha: false });
         }
+        this.surfaceContext.drawImage(this.video, 0, 0, targetW, targetH);
+        frameHandle = this.surface.transferToImageBitmap();
       } else {
-        frameHandle = await createImageBitmap(this.video);
+        frameHandle = await createImageBitmap(this.video, {
+          resizeWidth: targetW, resizeHeight: targetH, resizeQuality: 'medium',
+        });
       }
 
       if (this.capture !== token) {
@@ -141,18 +139,26 @@ export class SyncedVideoBuffer {
     const targetW = Math.max(1, Math.round(entry.width * scale));
     const targetH = Math.max(1, Math.round(entry.height * scale));
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.lastPainted = null;
       this.canvas.width = targetW;
       this.canvas.height = targetH;
     }
+
+    // A 24 fps video can be presented several times per frame on a fast screen.
+    const latest = this.analyzedHistory.at(-1);
+    if (this.context.isContextLost?.()) {
+      this.hideCanvas();
+      return false;
+    }
+    if (this.isVisibleOnScreen && entry === this.lastPainted && entry.analysis === latest) return true;
 
     this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
 
     const { masks, debugFaces, whiskers } = this.getMasksForTimestamp(entry.capturedAt);
     if (!(debugOverlay && debugHideMasks)) {
       // Reuse the visibility decision when a display refresh repeats this frame.
-      const latest = this.analyzedHistory.at(-1);
-      if (entry.analysis !== latest || !entry.visibleMasks) {
-        entry.analysis = latest;
+      if (entry.visibilitySample !== latest || !entry.visibleMasks) {
+        entry.visibilitySample = latest;
         entry.visibleMasks = this.visibility.filter(entry.handle, masks, entry.width, entry.height);
       }
       const visible = entry.visibleMasks;
@@ -178,8 +184,10 @@ export class SyncedVideoBuffer {
       });
     }
 
+    entry.analysis = latest;
+    this.lastPainted = entry;
     this.showCanvas();
-    this.pruneConsumedFrames(entry.capturedAt - 120);
+    this.pruneConsumedFrames(entry.capturedAt);
     return true;
   }
 
@@ -413,6 +421,7 @@ export class SyncedVideoBuffer {
    */
   flushFramesOnly() {
     this.capture = null;
+    this.lastPainted = null;
     for (const entry of this.frames) {
       entry?.handle?.close();
     }
@@ -435,6 +444,7 @@ export class SyncedVideoBuffer {
    */
   dispose() {
     this.flush();
+    this.surface = this.surfaceContext = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.canvas?.remove();

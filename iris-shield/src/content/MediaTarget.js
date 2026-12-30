@@ -90,7 +90,7 @@ export class MediaTarget {
    * Draws the media element onto a scaled capture canvas and exports a compact JPEG data URL.
    * Throws SecurityError when the media element is cross-origin tainted without CORS headers.
    */
-  captureElementAsDataUrl() {
+  captureElementAsDataUrl(asyncEncode = false) {
     const { width: intrinsicW, height: intrinsicH } = this.getIntrinsicSize();
     if (!intrinsicW || !intrinsicH) return null;
 
@@ -100,10 +100,21 @@ export class MediaTarget {
     const width = Math.max(1, Math.round(intrinsicW * scale));
     const height = Math.max(1, Math.round(intrinsicH * scale));
 
-    this.captureCanvas.width = width;
-    this.captureCanvas.height = height;
+    if (this.captureCanvas.width !== width) this.captureCanvas.width = width;
+    if (this.captureCanvas.height !== height) this.captureCanvas.height = height;
     this.captureContext.clearRect(0, 0, width, height);
     this.captureContext.drawImage(this.element, 0, 0, width, height);
+    if (asyncEncode) {
+      return new Promise((resolve, reject) => {
+        this.captureCanvas.toBlob(blob => {
+          if (!blob) return resolve(null);
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        }, 'image/jpeg', 0.90);
+      });
+    }
     return this.captureCanvas.toDataURL('image/jpeg', 0.90);
   }
 

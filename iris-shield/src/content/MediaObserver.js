@@ -5,7 +5,7 @@ import { VideoMediaTarget } from './VideoMediaTarget.js';
  * Discovers <img> and <video> elements across regular DOM and Shadow Roots and tracks viewport visibility.
  */
 export class MediaObserver {
-  static RESCAN_INTERVAL_MS = 1500;
+  static RESCAN_INTERVAL_MS = 10000;
   static VIEWPORT_MARGIN_PX = 150;
 
   /**
@@ -61,7 +61,7 @@ export class MediaObserver {
           this.removeSubtree(node);
         }
       }
-      this.syncAllVisibility();
+      this.scheduleVisibilitySync();
     });
   }
 

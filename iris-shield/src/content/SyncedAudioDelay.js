@@ -106,6 +106,7 @@ export class SyncedAudioDelay {
       }
     }
 
+    if (!this.isAttached && (!this.desiredDelayMs || !this.isAudioRouteSafe())) return false;
     if (this.audioContext?.state !== 'running') {
       return false;
     }

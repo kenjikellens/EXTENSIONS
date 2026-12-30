@@ -943,7 +943,7 @@
      * Draws the media element onto a scaled capture canvas and exports a compact JPEG data URL.
      * Throws SecurityError when the media element is cross-origin tainted without CORS headers.
      */
-    captureElementAsDataUrl() {
+    captureElementAsDataUrl(asyncEncode = false) {
       const { width: intrinsicW, height: intrinsicH } = this.getIntrinsicSize();
       if (!intrinsicW || !intrinsicH) return null;
       const configured = this.getMaxInferenceDimension();
@@ -951,10 +951,21 @@
       const scale = Math.min(1, maxDim / Math.max(intrinsicW, intrinsicH));
       const width = Math.max(1, Math.round(intrinsicW * scale));
       const height = Math.max(1, Math.round(intrinsicH * scale));
-      this.captureCanvas.width = width;
-      this.captureCanvas.height = height;
+      if (this.captureCanvas.width !== width) this.captureCanvas.width = width;
+      if (this.captureCanvas.height !== height) this.captureCanvas.height = height;
       this.captureContext.clearRect(0, 0, width, height);
       this.captureContext.drawImage(this.element, 0, 0, width, height);
+      if (asyncEncode) {
+        return new Promise((resolve, reject) => {
+          this.captureCanvas.toBlob((blob) => {
+            if (!blob) return resolve(null);
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+          }, "image/jpeg", 0.9);
+        });
+      }
       return this.captureCanvas.toDataURL("image/jpeg", 0.9);
     }
     /**
@@ -1590,6 +1601,7 @@
           this.resuming = false;
         }
       }
+      if (!this.isAttached && (!this.desiredDelayMs || !this.isAudioRouteSafe())) return false;
       if (this.audioContext?.state !== "running") {
         return false;
       }
@@ -2239,7 +2251,7 @@
     static MAX_HISTORY_SAMPLES = 120;
     static MAX_INTERPOLATION_LINK = 0.22;
     static MAX_CARRY_FORWARD_MS = 180;
-    static MAX_FRAME_AGE_MS = 600;
+    static MAX_FRAME_AGE_MS = 180;
     /**
      * Initializes the ImageBitmap ring buffer, analyzed sample history, and sibling canvas state.
      * Uses SmoothFrames-style sibling placement so YouTube controls render above without a bottom seam.
@@ -2256,7 +2268,7 @@
       this.visibility = new EyeVisibility();
     }
     /**
-     * Copies the current video frame via createImageBitmap bounded to renderDimension to prevent VRAM stalls.
+     * Copy into a separate surface so queued frames cannot pin video decoder surfaces.
      * Guards against overlapping async copies and closes evicted bitmaps immediately.
      */
     async pushCurrentFrame(capturedAt, renderDimension = 0) {
@@ -2272,19 +2284,19 @@
         const targetW = Math.max(1, Math.round(vw * scale));
         const targetH = Math.max(1, Math.round(vh * scale));
         let frameHandle;
-        if (scale < 0.99) {
-          try {
-            frameHandle = await createImageBitmap(this.video, {
-              resizeWidth: targetW,
-              resizeHeight: targetH,
-              resizeQuality: "medium"
-            });
-          } catch (error) {
-            if (this.capture !== token || error?.name === "SecurityError") throw error;
-            frameHandle = await createImageBitmap(this.video);
+        if (typeof OffscreenCanvas !== "undefined") {
+          if (this.surface?.width !== targetW || this.surface.height !== targetH) {
+            this.surface = new OffscreenCanvas(targetW, targetH);
+            this.surfaceContext = this.surface.getContext("2d", { alpha: false });
           }
+          this.surfaceContext.drawImage(this.video, 0, 0, targetW, targetH);
+          frameHandle = this.surface.transferToImageBitmap();
         } else {
-          frameHandle = await createImageBitmap(this.video);
+          frameHandle = await createImageBitmap(this.video, {
+            resizeWidth: targetW,
+            resizeHeight: targetH,
+            resizeQuality: "medium"
+          });
         }
         if (this.capture !== token) {
           frameHandle.close();
@@ -2357,15 +2369,21 @@
       const targetW = Math.max(1, Math.round(entry.width * scale));
       const targetH = Math.max(1, Math.round(entry.height * scale));
       if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+        this.lastPainted = null;
         this.canvas.width = targetW;
         this.canvas.height = targetH;
       }
+      const latest = this.analyzedHistory.at(-1);
+      if (this.context.isContextLost?.()) {
+        this.hideCanvas();
+        return false;
+      }
+      if (this.isVisibleOnScreen && entry === this.lastPainted && entry.analysis === latest) return true;
       this.context.drawImage(entry.handle, 0, 0, targetW, targetH);
       const { masks, debugFaces, whiskers } = this.getMasksForTimestamp(entry.capturedAt);
       if (!(debugOverlay && debugHideMasks)) {
-        const latest = this.analyzedHistory.at(-1);
-        if (entry.analysis !== latest || !entry.visibleMasks) {
-          entry.analysis = latest;
+        if (entry.visibilitySample !== latest || !entry.visibleMasks) {
+          entry.visibilitySample = latest;
           entry.visibleMasks = this.visibility.filter(entry.handle, masks, entry.width, entry.height);
         }
         const visible = entry.visibleMasks;
@@ -2390,8 +2408,10 @@
           dotScale: 1
         });
       }
+      entry.analysis = latest;
+      this.lastPainted = entry;
       this.showCanvas();
-      this.pruneConsumedFrames(entry.capturedAt - 120);
+      this.pruneConsumedFrames(entry.capturedAt);
       return true;
     }
     /**
@@ -2599,6 +2619,7 @@
      */
     flushFramesOnly() {
       this.capture = null;
+      this.lastPainted = null;
       for (const entry of this.frames) {
         entry?.handle?.close();
       }
@@ -2619,6 +2640,7 @@
      */
     dispose() {
       this.flush();
+      this.surface = this.surfaceContext = null;
       this.resizeObserver?.disconnect();
       this.resizeObserver = null;
       this.canvas?.remove();
@@ -2733,6 +2755,7 @@
   // src/content/VideoMediaTarget.js
   var VideoMediaTarget = class _VideoMediaTarget extends MediaTarget {
     static nextMediaId = 0;
+    static ANALYSIS_TIMEOUT_MS = 8e3;
     /**
      * Initializes video tracking state, smoother, motion predictor, ImageBitmap buffer, and audio delay.
      * Never mutates the webpage's video container DOM; OverlayCanvasHost handles all visual output.
@@ -2761,6 +2784,7 @@
       this.isLoopRunning = false;
       this.boundReset = () => {
         this.generation++;
+        this.lastInferenceAt = -Infinity;
         this.lastMediaTime = -1;
         this.lastPresentedFrames = 0;
         this.smoother.reset();
@@ -2770,19 +2794,25 @@
         this.useLiveVideo();
         this.applyAnalysisResult([], 0, [], []);
       };
+      this.boundStop = () => {
+        this.stopLoop();
+        this.boundReset();
+      };
+      this.boundNewSource = () => {
+        this.boundStop();
+        if (this.isProtected) {
+          this.isProtected = false;
+          this.captureCanvas.width = 0;
+        }
+      };
       this.boundTriggerSingle = () => {
         this.boundReset();
-        const settings = this.callbacks.getSettings();
-        if (this.isLoopRunning && settings.videoBufferSync) {
-          this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
-        }
         this.requestSingleSample();
         this.ensureLoopRunning();
       };
       this.boundOnPlay = () => this.ensureLoopRunning();
       this.boundOnPauseOrEnd = () => {
-        this.stopLoop();
-        this.boundReset();
+        this.boundStop();
         this.requestSingleSample();
       };
     }
@@ -2796,7 +2826,10 @@
       this.element.addEventListener("pause", this.boundOnPauseOrEnd);
       this.element.addEventListener("ended", this.boundOnPauseOrEnd);
       this.element.addEventListener("seeking", this.boundReset);
-      this.element.addEventListener("emptied", this.boundReset);
+      this.element.addEventListener("emptied", this.boundNewSource);
+      this.element.addEventListener("loadstart", this.boundNewSource);
+      this.element.addEventListener("error", this.boundStop);
+      this.element.addEventListener("waiting", this.boundStop);
       this.element.addEventListener("seeked", this.boundTriggerSingle);
       this.element.addEventListener("loadeddata", this.boundTriggerSingle);
       this.element.addEventListener("loadedmetadata", this.boundTriggerSingle);
@@ -2810,11 +2843,12 @@
      * Flushes buffered frames and bypasses audio delay when buffer sync is turned off.
      */
     refreshForSettingsChange() {
+      this.videoBuffer.lastPainted = null;
       const settings = this.callbacks.getSettings();
       if (!settings.videoBufferSync) {
         this.videoBuffer.flush();
         this.useLiveVideo();
-      } else if (!this.element.paused && this.isVisible) {
+      } else if (this.isBufferRenderingActive) {
         this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
       }
       this.callbacks.onMasksUpdated(false);
@@ -2833,7 +2867,10 @@
       this.element.removeEventListener("pause", this.boundOnPauseOrEnd);
       this.element.removeEventListener("ended", this.boundOnPauseOrEnd);
       this.element.removeEventListener("seeking", this.boundReset);
-      this.element.removeEventListener("emptied", this.boundReset);
+      this.element.removeEventListener("emptied", this.boundNewSource);
+      this.element.removeEventListener("loadstart", this.boundNewSource);
+      this.element.removeEventListener("error", this.boundStop);
+      this.element.removeEventListener("waiting", this.boundStop);
       this.element.removeEventListener("seeked", this.boundTriggerSingle);
       this.element.removeEventListener("loadeddata", this.boundTriggerSingle);
       this.element.removeEventListener("loadedmetadata", this.boundTriggerSingle);
@@ -2982,12 +3019,11 @@
       if (this.element.paused || this.element.ended) return;
       this.isLoopRunning = true;
       this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
-      const settings = this.callbacks.getSettings();
-      if (settings.videoBufferSync && !this.activeExternalOverlay && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element) {
-        this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
-      }
       this.scheduleNextTick();
       this.scheduleDisplayTick();
+    }
+    canBuffer(settings) {
+      return settings.videoBufferSync && !this.activeExternalOverlay && !this.isProtected && !this.element.seeking && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element;
     }
     /**
      * Stops capture callbacks and display rAF loop while keeping paused masks visible.
@@ -3032,7 +3068,7 @@
         this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
         const capturedAt = performance.now();
         const settings = this.callbacks.getSettings();
-        if (settings.videoBufferSync && !this.activeExternalOverlay && !this.element.seeking && !this.isProtected && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
+        if (this.canBuffer(settings) && this.element.readyState >= 2 && this.hasAnalyzableSize()) {
           const now = capturedAt;
           const minPushGap = this.getEffectiveDelayMs(settings) / (SyncedVideoBuffer.MAX_BUFFER_FRAMES - 3);
           if (now - this.lastBufferPushAt >= minPushGap) {
@@ -3063,6 +3099,7 @@
       this.missingSince = null;
       this.displayDelay = 0;
       this.lastDisplayAt = 0;
+      if (this.videoBuffer.frames?.length || this.videoBuffer.capture) this.videoBuffer.flushFramesOnly();
       this.videoBuffer.hideCanvas();
       this.audioDelay.bypass();
       this.setBufferRenderingActive(false);
@@ -3087,7 +3124,7 @@
         if (!this.isLoopRunning || this.isDisposed || this.disposeIfContextInvalidated()) return;
         this.activeExternalOverlay = ExternalVideoOverlayDetector.detect(this.element);
         const settings = this.callbacks.getSettings();
-        const canUseBuffer = settings.videoBufferSync && !this.activeExternalOverlay && !this.isProtected && !this.element.matches(":fullscreen") && document.pictureInPictureElement !== this.element;
+        const canUseBuffer = this.canBuffer(settings);
         let rendered = false;
         if (canUseBuffer) {
           const delayMs = this.advanceDelay(now, this.getEffectiveDelayMs(settings));
@@ -3117,12 +3154,7 @@
           if (!this.isBufferRenderingActive) this.audioDelay.syncDelay(this.getEffectiveDelayMs(settings));
           this.setBufferRenderingActive(true);
         } else {
-          if (this.activeExternalOverlay) {
-            this.missingSince = null;
-            this.videoBuffer.flushFramesOnly?.();
-            this.audioDelay.bypass();
-            this.setBufferRenderingActive(false);
-          } else if (canUseBuffer) {
+          if (canUseBuffer) {
             this.videoBuffer.hideCanvas();
             this.missingSince ??= now;
             if (now - this.missingSince > 900) this.audioDelay.bypass();
@@ -3160,13 +3192,18 @@
       const generation = this.generation;
       this.isAnalyzing = true;
       this.lastInferenceAt = capturedAt;
+      let timer;
       try {
-        const dataUrl = this.captureElementAsDataUrl();
-        if (!dataUrl || this.isDisposed) return;
-        const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await this.callbacks.analyzeFrame(dataUrl, {
+        const dataUrl = await this.captureElementAsDataUrl(true);
+        if (!dataUrl || this.isDisposed || generation !== this.generation) return;
+        const analysis = this.callbacks.analyzeFrame(dataUrl, {
           mediaId: this.mediaId,
           maxInferenceDimension: this.getMaxInferenceDimension()
         });
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Video analysis timeout")), _VideoMediaTarget.ANALYSIS_TIMEOUT_MS);
+        });
+        const { masks, whiskers = [], femaleFaceCount, debugFaces, superseded } = await Promise.race([analysis, timeout]);
         if (!superseded && !this.isDisposed && !this.isProtected && generation === this.generation) {
           if (!masks.length && femaleFaceCount > 0) this.smoother.reset();
           const nowDone = performance.now();
@@ -3178,12 +3215,13 @@
           this.applyAnalysisResult(smoothed, femaleFaceCount, debugFaces, smoothedWhiskers);
         }
       } catch (error) {
-        if (error?.name === "SecurityError") {
-          this.markProtectedStream();
-        }
+        if (this.isDisposed || generation !== this.generation) return;
+        if (error?.name === "SecurityError") this.markProtectedStream();
+        else this.lastInferenceAt = performance.now() + 500;
       } finally {
+        clearTimeout(timer);
         this.isAnalyzing = false;
-        if (generation !== this.generation) this.requestSingleSample();
+        if (generation !== this.generation && this.element.paused) this.requestSingleSample();
       }
     }
     /**
@@ -3204,7 +3242,7 @@
 
   // src/content/MediaObserver.js
   var MediaObserver = class _MediaObserver {
-    static RESCAN_INTERVAL_MS = 1500;
+    static RESCAN_INTERVAL_MS = 1e4;
     static VIEWPORT_MARGIN_PX = 150;
     /**
      * Initializes target registry, shadow root observer cache, and lifecycle callbacks.
@@ -3253,7 +3291,7 @@
             this.removeSubtree(node);
           }
         }
-        this.syncAllVisibility();
+        this.scheduleVisibilitySync();
       });
     }
     /**
